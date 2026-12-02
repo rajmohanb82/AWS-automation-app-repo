@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% block title %}JetPack · CloudSync{% endblock %}
+{% block page %}jetpack{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static', filename='jetpack.css') }}">
+<section class="jp" id="jetpack-app"
+  data-catalog='{{ catalog|tojson }}'
+  data-terraform="{{ '1' if terraform_ready else '0' }}">
+  <header class="jp-hero">
+    <div class="jp-hero-copy">
+      <p class="jp-kicker">Platform</p>
+      <h1>JetPack</h1>
+      <p class="lede">Design AWS infrastructure for the selected account. Drag services onto the canvas, connect them, and JetPack writes Terraform. Open the IDE when you want full control of the code.</p>
+    </div>
+    <div class="jp-hero-actions">
+      <label class="jp-field">
+        <span>Workspace</span>
+        <select id="jp-workspace"></select>
+      </label>
+      <input id="jp-name" class="jp-name" maxlength="80" placeholder="Stack name" value="New stack">
+      <button type="button" class="jp-btn ghost" id="jp-new">New</button>
+      <button type="button" class="jp-btn" id="jp-save">Save</button>
+    </div>
+  </header>
+
+  <div class="jp-toolbar">
+    <div class="jp-tabs" role="tablist">
+      <button type="button" class="jp-tab active" data-view="design">Design</button>
+      <button type="button" class="jp-tab" data-view="code">Terraform IDE</button>
+      <button type="button" class="jp-tab" data-view="runs">Runs</button>
+    </div>
+    <div class="jp-ops">
+      <span class="jp-pill" id="jp-tf-status">{% if terraform_ready %}Terraform ready{% else %}Code only · install Terraform to plan/apply{% endif %}</span>
+      <button type="button" class="jp-btn ghost" id="jp-validate">Validate</button>
+      <button type="button" class="jp-btn ghost" id="jp-plan">Plan</button>
+      <button type="button" class="jp-btn warn" id="jp-apply">Apply</button>
+      <button type="button" class="jp-btn danger" id="jp-destroy">Destroy</button>
+    </div>
+  </div>
+
+  <p class="jp-status" id="jp-status" hidden></p>
+
+  <div class="jp-stage" data-panel="design">
+    <aside class="jp-palette">
+      <div class="jp-palette-head">
+        <strong>Services</strong>
+        <p>Drag onto the canvas. Link related nodes so Terraform references wire up.</p>
+      </div>
+      <div id="jp-palette-list"></div>
+    </aside>
+
+    <div class="jp-canvas-wrap">
+      <svg class="jp-wires" id="jp-wires"></svg>
+      <div class="jp-canvas" id="jp-canvas" tabindex="0">
+        <div class="jp-canvas-hint" id="jp-hint">Drop a VPC to begin, then add subnets, security, compute, and data.</div>
+      </div>
+      <div class="jp-canvas-tools">
+        <button type="button" class="jp-btn ghost" id="jp-fit">Fit</button>
+        <button type="button" class="jp-btn ghost" id="jp-clear">Clear canvas</button>
+      </div>
+    </div>
+
+    <aside class="jp-inspector" id="jp-inspector">
+      <div class="jp-palette-head">
+        <strong>Inspector</strong>
+        <p>Selected service properties feed the generated Terraform.</p>
+      </div>
+      <div id="jp-inspector-body">
+        <p class="jp-empty">Select a node on the canvas.</p>
+      </div>
+    </aside>
+  </div>
+
+  <div class="jp-stage jp-code-stage" data-panel="code" hidden>
+    <aside class="jp-files">
+      <div class="jp-palette-head">
+        <strong>Stack files</strong>
+        <p>Generated from the canvas, or kept when you edit manually.</p>
+      </div>
+      <div id="jp-file-list"></div>
+      <div class="jp-sync">
+        <label><input type="radio" name="jp-sync" value="canvas" checked> Sync from canvas</label>
+        <label><input type="radio" name="jp-sync" value="manual"> Keep IDE code</label>
+      </div>
+    </aside>
+    <div class="jp-editor-shell">
+      <div class="jp-editor-meta">
+        <span id="jp-active-file">main.tf</span>
+        <button type="button" class="jp-btn ghost" id="jp-regen">Regenerate from canvas</button>
+      </div>
+      <textarea id="jp-editor" spellcheck="false" aria-label="Terraform editor"></textarea>
+    </div>
+  </div>
+
+  <div class="jp-stage jp-runs-stage" data-panel="runs" hidden>
+    <div class="jp-runs-card">
+      <div class="jp-palette-head">
+        <strong>Run history</strong>
+        <p>Validate, plan, apply, and destroy use the selected account credentials.</p>
+      </div>
+      <pre id="jp-run-output" class="jp-run-output">No runs yet.</pre>
+      <div id="jp-run-list" class="jp-run-list"></div>
+    </div>
+  </div>
+</section>
+<script src="{{ url_for('static', filename='jetpack.js') }}"></script>
+{% endblock %}

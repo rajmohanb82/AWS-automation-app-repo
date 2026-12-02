@@ -23,6 +23,9 @@ import advisor
 import aws_connect
 import charts
 import db
+import jetpack_catalog
+import jetpack_runner
+import jetpack_tf
 import pdf_report
 import report_catalog
 from aws_connect import REGIONS, REGION_CODES, AwsLinkError
@@ -51,6 +54,7 @@ ADMIN_PREFIXES = (
     "/scope",
     "/api/aws",
     "/api/housekeeping/remediate",
+    "/api/jetpack/run",
 )
 
 
@@ -185,6 +189,14 @@ def create_app():
         for group in groups:
             group["visual"] = charts.topic_visual(group["id"], scans)
         return render_template("reports.html", groups=groups)
+
+    @app.get("/jetpack")
+    def jetpack_page():
+        return render_template(
+            "jetpack.html",
+            catalog=jetpack_catalog.catalog(),
+            terraform_ready=bool(jetpack_runner.terraform_path()),
+        )
 
     @app.route("/setup", methods=["GET", "POST"])
     def setup_mode():
@@ -1285,7 +1297,189 @@ def create_app():
             })
         return jsonify({"logs": logs})
 
+    @app.get("/api/jetpack/catalog")
+    def jetpack_catalog_api():
+        return jsonify(jetpack_catalog.catalog())
+
+    @app.get("/api/jetpack/workspaces")
+    def jetpack_workspaces():
+        account_pk = request.args.get("account_pk", type=int)
+        rows = db.list_jetpack_workspaces(account_pk=account_pk)
+        return jsonify({"workspaces": rows, "terraform": bool(jetpack_runner.terraform_path())})
+
+    @app.post("/api/jetpack/workspaces")
+    def jetpack_workspace_create():
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or "").strip() or "New stack"
+        if len(name) > 80:
+            return jsonify({"error": "Keep the workspace name under 80 characters."}), 400
+        try:
+            account, region, _client = _open_account()
+        except PortalError as exc:
+            return jsonify({"error": str(exc)}), 400
+        graph = body.get("graph") or {"nodes": [], "edges": []}
+        files = jetpack_tf.generate(
+            {
+                "name": name,
+                "account_id": account["account_id"],
+                "account_name": account["name"],
+            },
+            graph,
+            region,
+        )
+        workspace_id = db.create_jetpack_workspace(
+            name=name,
+            account_pk=account["id"],
+            account_id=account["account_id"],
+            account_name=account["name"],
+            region=region,
+            created_by=session.get("username"),
+            graph_json=json.dumps(graph),
+            files_json=json.dumps(files),
+        )
+        jetpack_runner.write_files(workspace_id, files)
+        db.add_audit(session.get("username"), "JETPACK_CREATE", f"{workspace_id} {name}", request.remote_addr)
+        row = db.get_jetpack_workspace(workspace_id)
+        return jsonify(_jetpack_payload(row))
+
+    @app.get("/api/jetpack/workspaces/<int:workspace_id>")
+    def jetpack_workspace_get(workspace_id):
+        row = db.get_jetpack_workspace(workspace_id)
+        if not row:
+            return jsonify({"error": "Workspace not found."}), 404
+        return jsonify(_jetpack_payload(row))
+
+    @app.post("/api/jetpack/workspaces/<int:workspace_id>")
+    def jetpack_workspace_save(workspace_id):
+        row = db.get_jetpack_workspace(workspace_id)
+        if not row:
+            return jsonify({"error": "Workspace not found."}), 404
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or row["name"]).strip() or row["name"]
+        graph = body.get("graph")
+        if graph is None:
+            graph = json.loads(row["graph_json"] or '{"nodes":[],"edges":[]}')
+        sync_mode = body.get("sync_mode") or row["sync_mode"] or "canvas"
+        current_files = json.loads(row["files_json"] or "{}")
+        if sync_mode == "manual" and isinstance(body.get("files"), dict):
+            files = body["files"]
+        else:
+            generated = jetpack_tf.generate(
+                {
+                    "name": name,
+                    "account_id": row["account_id"],
+                    "account_name": row["account_name"],
+                },
+                graph,
+                row["region"],
+            )
+            files = jetpack_tf.merge_files(generated, current_files, keep_manual=(sync_mode == "manual"))
+            if isinstance(body.get("files"), dict) and sync_mode == "manual":
+                files.update(body["files"])
+        db.update_jetpack_workspace(
+            workspace_id,
+            name=name,
+            graph_json=json.dumps(graph),
+            files_json=json.dumps(files),
+            sync_mode=sync_mode,
+        )
+        jetpack_runner.write_files(workspace_id, files)
+        db.add_audit(session.get("username"), "JETPACK_SAVE", f"{workspace_id} {name}", request.remote_addr)
+        return jsonify(_jetpack_payload(db.get_jetpack_workspace(workspace_id)))
+
+    @app.post("/api/jetpack/workspaces/<int:workspace_id>/delete")
+    def jetpack_workspace_delete(workspace_id):
+        row = db.get_jetpack_workspace(workspace_id)
+        if not row:
+            return jsonify({"error": "Workspace not found."}), 404
+        db.delete_jetpack_workspace(workspace_id)
+        db.add_audit(session.get("username"), "JETPACK_DELETE", str(workspace_id), request.remote_addr)
+        return jsonify({"ok": True})
+
+    @app.get("/api/jetpack/workspaces/<int:workspace_id>/runs")
+    def jetpack_workspace_runs(workspace_id):
+        if not db.get_jetpack_workspace(workspace_id):
+            return jsonify({"error": "Workspace not found."}), 404
+        return jsonify({"runs": db.list_jetpack_runs(workspace_id)})
+
+    @app.post("/api/jetpack/run")
+    def jetpack_run():
+        body = request.get_json(silent=True) or {}
+        workspace_id = body.get("workspace_id")
+        action = (body.get("action") or "").strip()
+        row = db.get_jetpack_workspace(workspace_id)
+        if not row:
+            return jsonify({"error": "Workspace not found."}), 404
+        if action not in {"validate", "plan", "apply", "destroy", "init"}:
+            return jsonify({"error": "Choose validate, plan, apply, or destroy."}), 400
+        user = _current_user()
+        if action in {"apply", "destroy"} and (not user or user["role"] != "admin"):
+            return jsonify({"error": "Administrator access is required to change live infrastructure."}), 403
+        try:
+            account, region, boto_session = _open_account_for(
+                row["account_pk"],
+                body.get("region") or row["region"],
+            )
+        except PortalError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except AwsLinkError as exc:
+            return jsonify({"error": str(exc)}), 400
+        files = json.loads(row["files_json"] or "{}")
+        result = jetpack_runner.run_action(
+            workspace_id=workspace_id,
+            action=action,
+            files=files,
+            boto_session=boto_session,
+            region=region,
+            actor=session.get("username"),
+        )
+        db.add_audit(
+            session.get("username"),
+            f"JETPACK_{action.upper()}",
+            f"{workspace_id} {account['account_id']} {region} {result['status']}",
+            request.remote_addr,
+        )
+        return jsonify(result)
+
     return app
+
+
+def _jetpack_payload(row):
+    if not row:
+        return {}
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "account_pk": row["account_pk"],
+        "account_id": row["account_id"],
+        "account_name": row["account_name"],
+        "region": row["region"],
+        "graph": json.loads(row["graph_json"] or '{"nodes":[],"edges":[]}'),
+        "files": json.loads(row["files_json"] or "{}"),
+        "sync_mode": row["sync_mode"],
+        "status": row["status"],
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "last_run": json.loads(row["last_run_json"]) if row.get("last_run_json") else None,
+        "terraform": bool(jetpack_runner.terraform_path()),
+    }
+
+
+def _open_account_for(account_pk, region):
+    if not account_pk:
+        raise PortalError("Choose an AWS account in the working scope.")
+    account = db.get_account(account_pk)
+    if not account:
+        raise PortalError("That account is no longer in scope.")
+    region = (region or account.get("default_region") or "ap-south-1").strip()
+    if region not in REGION_CODES:
+        raise PortalError("Choose a supported region.")
+    try:
+        boto_session = aws_connect.session_for_account(account, region)
+    except AwsLinkError as exc:
+        raise PortalError(str(exc)) from exc
+    return account, region, boto_session
 
 
 def _ensure_csrf():

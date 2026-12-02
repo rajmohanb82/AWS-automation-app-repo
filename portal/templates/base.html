@@ -38,6 +38,8 @@
       <a href="{{ url_for('cost_page') }}" {% if request.endpoint == 'cost_page' %}aria-current="page"{% endif %}>Cost</a>
       <a href="{{ url_for('governance_page') }}" {% if request.endpoint == 'governance_page' %}aria-current="page"{% endif %}>Governance</a>
       <a href="{{ url_for('reports_page') }}" {% if request.endpoint == 'reports_page' %}aria-current="page"{% endif %}>Reports</a>
+      <p class="nav-label">Platforms</p>
+      <a href="{{ url_for('jetpack_page') }}" {% if request.endpoint == 'jetpack_page' %}aria-current="page"{% endif %}>JetPack</a>
       {% if user.role == 'admin' %}
       <p class="nav-label">Administration</p>
       <a href="{{ url_for('scope_page') }}" {% if request.endpoint == 'scope_page' %}aria-current="page"{% endif %}>Scope</a>

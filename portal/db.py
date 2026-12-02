@@ -143,6 +143,33 @@ def init_db():
             created_at TEXT,
             delivered INTEGER DEFAULT 0
         );
+
+        CREATE TABLE IF NOT EXISTS jetpack_workspaces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            account_pk INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            account_id TEXT,
+            account_name TEXT,
+            region TEXT NOT NULL,
+            graph_json TEXT NOT NULL DEFAULT '{"nodes":[],"edges":[]}',
+            files_json TEXT NOT NULL DEFAULT '{}',
+            sync_mode TEXT NOT NULL DEFAULT 'canvas',
+            status TEXT NOT NULL DEFAULT 'draft',
+            last_run_json TEXT,
+            created_by TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS jetpack_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace_id INTEGER NOT NULL REFERENCES jetpack_workspaces(id) ON DELETE CASCADE,
+            action TEXT NOT NULL,
+            status TEXT NOT NULL,
+            output_text TEXT,
+            actor TEXT,
+            created_at TEXT
+        );
         """
     )
     conn.execute("INSERT OR IGNORE INTO oidc_config (id) VALUES (1)")
@@ -562,4 +589,100 @@ def recent_events(limit=100):
     return _all(
         "SELECT * FROM integration_events ORDER BY id DESC LIMIT ?",
         (limit,),
+    )
+
+
+def list_jetpack_workspaces(account_pk=None, limit=40):
+    if account_pk:
+        return _all(
+            """
+            SELECT id, name, account_pk, account_id, account_name, region, sync_mode, status,
+                   created_by, created_at, updated_at
+            FROM jetpack_workspaces
+            WHERE account_pk = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (account_pk, limit),
+        )
+    return _all(
+        """
+        SELECT id, name, account_pk, account_id, account_name, region, sync_mode, status,
+               created_by, created_at, updated_at
+        FROM jetpack_workspaces
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (limit,),
+    )
+
+
+def get_jetpack_workspace(workspace_id):
+    return _one("SELECT * FROM jetpack_workspaces WHERE id = ?", (workspace_id,))
+
+
+def create_jetpack_workspace(name, account_pk, account_id, account_name, region, created_by, graph_json, files_json):
+    now = iso()
+    return _exec(
+        """
+        INSERT INTO jetpack_workspaces (
+            name, account_pk, account_id, account_name, region, graph_json, files_json,
+            sync_mode, status, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'canvas', 'draft', ?, ?, ?)
+        """,
+        (name, account_pk, account_id, account_name, region, graph_json, files_json, created_by, now, now),
+    )
+
+
+def update_jetpack_workspace(workspace_id, **fields):
+    allowed = {
+        "name",
+        "account_pk",
+        "account_id",
+        "account_name",
+        "region",
+        "graph_json",
+        "files_json",
+        "sync_mode",
+        "status",
+        "last_run_json",
+    }
+    updates = []
+    values = []
+    for key, value in fields.items():
+        if key in allowed:
+            updates.append(f"{key} = ?")
+            values.append(value)
+    if not updates:
+        return
+    updates.append("updated_at = ?")
+    values.append(iso())
+    values.append(workspace_id)
+    _exec(f"UPDATE jetpack_workspaces SET {', '.join(updates)} WHERE id = ?", tuple(values))
+
+
+def delete_jetpack_workspace(workspace_id):
+    _exec("DELETE FROM jetpack_workspaces WHERE id = ?", (workspace_id,))
+
+
+def add_jetpack_run(workspace_id, action, status, output_text, actor):
+    return _exec(
+        """
+        INSERT INTO jetpack_runs (workspace_id, action, status, output_text, actor, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (workspace_id, action, status, output_text, actor, iso()),
+    )
+
+
+def list_jetpack_runs(workspace_id, limit=20):
+    return _all(
+        """
+        SELECT id, workspace_id, action, status, output_text, actor, created_at
+        FROM jetpack_runs
+        WHERE workspace_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (workspace_id, limit),
     )
