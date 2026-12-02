@@ -675,6 +675,32 @@ def add_jetpack_run(workspace_id, action, status, output_text, actor):
     )
 
 
+def get_jetpack_run(run_id):
+    return _one(
+        """
+        SELECT id, workspace_id, action, status, output_text, actor, created_at
+        FROM jetpack_runs
+        WHERE id = ?
+        """,
+        (run_id,),
+    )
+
+
+def update_jetpack_run(run_id, *, status=None, output_text=None):
+    updates = []
+    values = []
+    if status is not None:
+        updates.append("status = ?")
+        values.append(status)
+    if output_text is not None:
+        updates.append("output_text = ?")
+        values.append(output_text)
+    if not updates:
+        return
+    values.append(run_id)
+    _exec(f"UPDATE jetpack_runs SET {', '.join(updates)} WHERE id = ?", tuple(values))
+
+
 def list_jetpack_runs(workspace_id, limit=20):
     return _all(
         """

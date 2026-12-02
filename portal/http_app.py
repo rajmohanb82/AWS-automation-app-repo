@@ -1489,6 +1489,13 @@ def create_app():
             return jsonify({"error": "Workspace not found."}), 404
         return jsonify({"runs": db.list_jetpack_runs(workspace_id)})
 
+    @app.get("/api/jetpack/runs/<int:run_id>")
+    def jetpack_run_status(run_id):
+        row = db.get_jetpack_run(run_id)
+        if not row:
+            return jsonify({"error": "Run not found."}), 404
+        return jsonify(row)
+
     @app.post("/api/jetpack/run")
     def jetpack_run():
         body = request.get_json(silent=True) or {}
@@ -1512,7 +1519,8 @@ def create_app():
         except AwsLinkError as exc:
             return jsonify({"error": str(exc)}), 400
         files = json.loads(row["files_json"] or "{}")
-        result = jetpack_runner.run_action(
+        # Background thread so Render's HTTP proxy does not kill long terraform init/plan.
+        result = jetpack_runner.start_action(
             workspace_id=workspace_id,
             action=action,
             files=files,

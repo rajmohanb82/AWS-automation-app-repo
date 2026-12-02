@@ -14,6 +14,19 @@ RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin app \
     && unzip /tmp/terraform.zip -d /usr/local/bin \
     && chmod +x /usr/local/bin/terraform \
     && rm -f /tmp/terraform.zip \
+    && mkdir -p /opt/tf-plugin-cache /tmp/tf-warmup \
+    && printf '%s\n' \
+         'terraform {' \
+         '  required_providers {' \
+         '    aws = { source = "hashicorp/aws" version = ">= 5.0" }' \
+         '    random = { source = "hashicorp/random" version = ">= 3.5" }' \
+         '  }' \
+         '}' \
+         'provider "aws" { region = "us-east-1" }' \
+         > /tmp/tf-warmup/main.tf \
+    && TF_PLUGIN_CACHE_DIR=/opt/tf-plugin-cache terraform -chdir=/tmp/tf-warmup init -backend=false -input=false -no-color \
+    && rm -rf /tmp/tf-warmup \
+    && chown -R app:app /opt/tf-plugin-cache \
     && apt-get purge -y curl unzip \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* \
@@ -39,9 +52,10 @@ ENV HOME=/home/app \
     HOST=0.0.0.0 \
     PORTAL_DB=/var/data/portal.db \
     PYTHONUNBUFFERED=1 \
-    PATH="/usr/local/bin:${PATH}"
+    PATH="/usr/local/bin:${PATH}" \
+    TF_PLUGIN_CACHE_DIR=/opt/tf-plugin-cache
 
 EXPOSE 10000
 
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 8 --timeout 180 --graceful-timeout 30 --access-logfile - --error-logfile - run:app"]
+CMD ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${PORT:-10000} --workers 1 --threads 8 --timeout 300 --graceful-timeout 30 --access-logfile - --error-logfile - run:app"]

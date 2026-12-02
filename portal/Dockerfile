@@ -9,6 +9,19 @@ RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin app \
     && unzip /tmp/terraform.zip -d /usr/local/bin \
     && chmod +x /usr/local/bin/terraform \
     && rm -f /tmp/terraform.zip \
+    && mkdir -p /opt/tf-plugin-cache /tmp/tf-warmup \
+    && printf '%s\n' \
+         'terraform {' \
+         '  required_providers {' \
+         '    aws = { source = "hashicorp/aws" version = ">= 5.0" }' \
+         '    random = { source = "hashicorp/random" version = ">= 3.5" }' \
+         '  }' \
+         '}' \
+         'provider "aws" { region = "us-east-1" }' \
+         > /tmp/tf-warmup/main.tf \
+    && TF_PLUGIN_CACHE_DIR=/opt/tf-plugin-cache terraform -chdir=/tmp/tf-warmup init -backend=false -input=false -no-color \
+    && rm -rf /tmp/tf-warmup \
+    && chown -R app:app /opt/tf-plugin-cache \
     && apt-get purge -y curl unzip \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* \
@@ -28,7 +41,8 @@ ENV HOME=/home/app \
     PORT=5080 \
     PORTAL_DB=/app/data/portal.db \
     PYTHONUNBUFFERED=1 \
-    PATH="/usr/local/bin:${PATH}"
+    PATH="/usr/local/bin:${PATH}" \
+    TF_PLUGIN_CACHE_DIR=/opt/tf-plugin-cache
 
 EXPOSE 5080
 

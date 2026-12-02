@@ -60,20 +60,39 @@
   }
 
   async function api(path, options = {}) {
-    const response = await fetch(path, {
-      credentials: "same-origin",
-      ...options,
-      headers: { ...csrfHeaders(), ...(options.headers || {}) },
-    });
+    let response;
+    try {
+      response = await fetch(path, {
+        credentials: "same-origin",
+        ...options,
+        headers: { ...csrfHeaders(), ...(options.headers || {}) },
+      });
+    } catch (error) {
+      throw new Error(
+        error?.message?.includes("fetch")
+          ? "Network error or proxy timeout. JetPack now runs Terraform in the background — refresh Runs if a job was already queued."
+          : (error?.message || "Network request failed."),
+      );
+    }
     const text = await response.text();
     let data = {};
     try {
       data = text ? JSON.parse(text) : {};
     } catch (_error) {
-      data = { error: text || "Unexpected response." };
+      data = { error: text?.slice?.(0, 240) || "Unexpected response." };
     }
-    if (!response.ok) throw new Error(data.error || "The request failed.");
+    if (!response.ok) {
+      const detail = data.error
+        || (response.status === 504 || response.status === 524
+          ? "Gateway timeout while Terraform was still running. Redeploy the latest build — Plan now continues in the background."
+          : `The request failed (${response.status}).`);
+      throw new Error(detail);
+    }
     return data;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
   function setStatus(message, isError = false) {
@@ -1021,11 +1040,38 @@
     }
   }
 
+  async function pollRun(runId, action) {
+    const terminal = new Set(["ok", "failed", "blocked"]);
+    for (let attempt = 0; attempt < 180; attempt += 1) {
+      await sleep(attempt === 0 ? 1500 : 4000);
+      let row;
+      try {
+        row = await api(`/api/jetpack/runs/${runId}`);
+      } catch (error) {
+        setStatus(`${action} still running · waiting for status (${error.message})`);
+        continue;
+      }
+      els.runOutput.textContent = row.output_text || row.status || "Running…";
+      await refreshRuns();
+      if (terminal.has(row.status)) {
+        setStatus(
+          row.status === "ok" ? `${action} finished.` : `${action} finished with ${row.status}.`,
+          row.status !== "ok",
+        );
+        return row;
+      }
+      setStatus(`${action} running in background… (${row.status || "running"})`);
+    }
+    setStatus(`${action} is still running. Open Runs later for the final log.`, true);
+    return null;
+  }
+
   async function runAction(action) {
     if (!state.workspaceId) await saveWorkspace(true);
     else await saveWorkspace(false);
-    setStatus(`${action} running…`);
+    setStatus(`${action} starting…`);
     document.querySelectorAll(".jp-ops .jp-btn").forEach((button) => { button.disabled = true; });
+    showView("runs");
     try {
       const data = await api("/api/jetpack/run", {
         method: "POST",
@@ -1033,10 +1079,15 @@
       });
       els.runOutput.textContent = data.output || data.status;
       await refreshRuns();
+      if (data.status === "running" && data.run_id) {
+        setStatus(`${action} running in background…`);
+        await pollRun(data.run_id, action);
+        return;
+      }
       setStatus(data.ok ? `${action} finished.` : `${action} finished with ${data.status}.`, !data.ok);
-      showView("runs");
     } catch (error) {
       setStatus(error.message, true);
+      await refreshRuns().catch(() => {});
     } finally {
       document.querySelectorAll(".jp-ops .jp-btn").forEach((button) => { button.disabled = false; });
     }
