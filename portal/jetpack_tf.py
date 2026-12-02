@@ -54,8 +54,130 @@ def _refs(nodes: dict[str, dict], edges: list[dict], source_types: set[str], tar
     return found
 
 
+def _join_refs(items: list[dict], attr: str = "id") -> str:
+    if not items:
+        return ""
+    return ", ".join(_tf_ref(item, attr) for item in items)
+
+
 def _addr(node: dict) -> str:
     return f"{node['type']}.{_slug(node.get('name') or node['id'], node['type'])}"
+
+
+_TF_TYPES = {
+    "vpc": "aws_vpc",
+    "subnet": "aws_subnet",
+    "igw": "aws_internet_gateway",
+    "nat": "aws_nat_gateway",
+    "vpc_peering": "aws_vpc_peering_connection",
+    "flow_logs": "aws_flow_log",
+    "tgw": "aws_ec2_transit_gateway",
+    "tgw_attachment": "aws_ec2_transit_gateway_vpc_attachment",
+    "security_group": "aws_security_group",
+    "ec2": "aws_instance",
+    "asg": "aws_autoscaling_group",
+    "alb": "aws_lb",
+    "eks": "aws_eks_cluster",
+    "ecs": "aws_ecs_cluster",
+    "s3": "aws_s3_bucket",
+    "efs": "aws_efs_file_system",
+    "fsx": "aws_fsx_lustre_file_system",
+    "rds": "aws_db_instance",
+    "iam_role": "aws_iam_role",
+    "iam_user": "aws_iam_user",
+    "cloudwatch": "aws_cloudwatch_log_group",
+    "lambda": "aws_lambda_function",
+}
+
+
+def _node_key(node: dict) -> str:
+    props = _props(node)
+    return _slug(props.get("name") or node.get("name") or node["id"], node.get("type") or "resource")
+
+
+def _tf_ref(node: dict, attr: str = "id") -> str:
+    kind = node.get("type")
+    tf_type = _TF_TYPES.get(kind, f"aws_{kind}")
+    key = _node_key(node)
+    if node.get("mode") == "existing":
+        return f"data.{tf_type}.{key}.{attr}"
+    return f"{tf_type}.{key}.{attr}"
+
+
+def _existing_block(node: dict) -> tuple[str | None, list[str]]:
+    kind = node.get("type")
+    tf_type = _TF_TYPES.get(kind)
+    if not tf_type:
+        return None, []
+    key = _node_key(node)
+    resource_id = (node.get("resource_id") or (node.get("props") or {}).get("resource_id") or "").strip()
+    if not resource_id:
+        return (
+            f"# Existing {kind} node is missing a resource id.\n",
+            [],
+        )
+    if kind == "s3":
+        body = f'''data "aws_s3_bucket" "{key}" {{
+  bucket = {_hcl_string(resource_id)}
+}}'''
+    elif kind == "iam_role":
+        body = f'''data "aws_iam_role" "{key}" {{
+  name = {_hcl_string((node.get("props") or {}).get("name") or node.get("name") or resource_id.split("/")[-1])}
+}}'''
+    elif kind == "cloudwatch":
+        body = f'''data "aws_cloudwatch_log_group" "{key}" {{
+  name = {_hcl_string(resource_id)}
+}}'''
+    elif kind == "ecs":
+        body = f'''data "aws_ecs_cluster" "{key}" {{
+  cluster_name = {_hcl_string((node.get("props") or {}).get("name") or node.get("name") or resource_id.split("/")[-1])}
+}}'''
+    elif kind == "eks":
+        body = f'''data "aws_eks_cluster" "{key}" {{
+  name = {_hcl_string((node.get("props") or {}).get("name") or node.get("name") or resource_id)}
+}}'''
+    elif kind == "asg":
+        body = f'''data "aws_autoscaling_group" "{key}" {{
+  name = {_hcl_string(resource_id)}
+}}'''
+    elif kind == "rds":
+        body = f'''data "aws_db_instance" "{key}" {{
+  db_instance_identifier = {_hcl_string(resource_id)}
+}}'''
+    elif kind == "vpc_peering":
+        body = f'''data "aws_vpc_peering_connection" "{key}" {{
+  id = {_hcl_string(resource_id)}
+}}'''
+    elif kind == "flow_logs":
+        body = f'''# Existing VPC Flow Log referenced from JetPack inventory.
+# Import later with: terraform import aws_flow_log.{key} {resource_id}
+locals {{
+  jetpack_existing_flow_log_{key} = {_hcl_string(resource_id)}
+}}'''
+        outputs = [
+            "",
+            f'output "existing_{key}_id" {{',
+            f"  value       = local.jetpack_existing_flow_log_{key}",
+            f'  description = "Existing flow log referenced to avoid recreate drift."',
+            "}",
+        ]
+        return body, outputs
+    elif kind == "cloudwatch" and str(resource_id).startswith("/"):
+        body = f'''data "aws_cloudwatch_log_group" "{key}" {{
+  name = {_hcl_string(resource_id)}
+}}'''
+    else:
+        body = f'''data "{tf_type}" "{key}" {{
+  id = {_hcl_string(resource_id)}
+}}'''
+    outputs = [
+        "",
+        f'output "existing_{key}_id" {{',
+        f"  value       = {_tf_ref(node)}",
+        f'  description = "Existing {kind} referenced to avoid recreate drift."',
+        "}",
+    ]
+    return body, outputs
 
 
 def generate(workspace: dict, graph: dict, region: str) -> dict[str, str]:
@@ -162,6 +284,8 @@ Manual edits in the IDE are kept when you choose **Keep IDE code**. Choosing **S
 
 def _resource_block(node: dict, nodes: dict[str, dict], edges: list[dict]) -> tuple[str | None, list[str]]:
     kind = node.get("type")
+    if node.get("mode") == "existing":
+        return _existing_block(node)
     props = _props(node)
     key = _slug(props.get("name") or node.get("name") or node["id"], kind or "resource")
     name = props.get("name") or key
@@ -175,6 +299,46 @@ def _resource_block(node: dict, nodes: dict[str, dict], edges: list[dict]) -> tu
   enable_dns_support   = {_hcl_bool(props.get("enable_dns_support", True))}
   tags = {{ Name = "{tag_name}" }}
 }}'''
+        if props.get("enable_flow_logs"):
+            body += f'''
+
+resource "aws_flow_log" "{key}" {{
+  vpc_id               = aws_vpc.{key}.id
+  traffic_type         = "ALL"
+  log_destination_type = "cloud-watch-logs"
+  log_destination      = aws_cloudwatch_log_group.{key}_flow.arn
+  iam_role_arn         = aws_iam_role.{key}_flow.arn
+}}
+
+resource "aws_cloudwatch_log_group" "{key}_flow" {{
+  name              = "/jetpack/{tag_name}/flow"
+  retention_in_days = 30
+}}
+
+resource "aws_iam_role" "{key}_flow" {{
+  name = "{tag_name}-flow"
+  assume_role_policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect = "Allow"
+      Principal = {{ Service = "vpc-flow-logs.amazonaws.com" }}
+      Action = "sts:AssumeRole"
+    }}]
+  }})
+}}
+
+resource "aws_iam_role_policy" "{key}_flow" {{
+  name = "{tag_name}-flow"
+  role = aws_iam_role.{key}_flow.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect = "Allow"
+      Action = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogGroups", "logs:DescribeLogStreams"]
+      Resource = "*"
+    }}]
+  }})
+}}'''
         outputs += [
             "",
             f'output "vpc_{key}_id" {{',
@@ -185,20 +349,20 @@ def _resource_block(node: dict, nodes: dict[str, dict], edges: list[dict]) -> tu
 
     if kind == "subnet":
         vpc = _ref(nodes, edges, {"vpc"}, node["id"])
-        vpc_ref = f"aws_vpc.{_slug(_props(vpc).get('name') or vpc['id'], 'vpc')}.id" if vpc else "null"
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
         suffix = props.get("availability_zone_suffix") or "a"
         body = f'''resource "aws_subnet" "{key}" {{
   vpc_id                  = {vpc_ref}
   cidr_block              = {_hcl_string(props.get("cidr_block", "10.0.1.0/24"))}
   availability_zone       = "${{var.aws_region}}{suffix}"
   map_public_ip_on_launch = {_hcl_bool(props.get("map_public_ip_on_launch", False))}
-  tags = {{ Name = "{tag_name}" }}
+  tags = {{ Name = "{tag_name}", Tier = {_hcl_string(props.get("tier", "private"))} }}
 }}'''
         return body, outputs
 
     if kind == "igw":
         vpc = _ref(nodes, edges, {"vpc"}, node["id"])
-        vpc_ref = f"aws_vpc.{_slug(_props(vpc).get('name') or vpc['id'], 'vpc')}.id" if vpc else "null"
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
         body = f'''resource "aws_internet_gateway" "{key}" {{
   vpc_id = {vpc_ref}
   tags   = {{ Name = "{tag_name}" }}
@@ -207,7 +371,7 @@ def _resource_block(node: dict, nodes: dict[str, dict], edges: list[dict]) -> tu
 
     if kind == "nat":
         subnet = _ref(nodes, edges, {"subnet"}, node["id"])
-        subnet_ref = f"aws_subnet.{_slug(_props(subnet).get('name') or subnet['id'], 'subnet')}.id" if subnet else "null"
+        subnet_ref = _tf_ref(subnet) if subnet else "null"
         body = f'''resource "aws_eip" "{key}" {{
   domain = "vpc"
   tags   = {{ Name = "{tag_name}-eip" }}
@@ -217,6 +381,60 @@ resource "aws_nat_gateway" "{key}" {{
   allocation_id = aws_eip.{key}.id
   subnet_id     = {subnet_ref}
   tags          = {{ Name = "{tag_name}" }}
+}}'''
+        return body, outputs
+
+    if kind == "vpc_peering":
+        vpc = _ref(nodes, edges, {"vpc"}, node["id"])
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
+        body = f'''resource "aws_vpc_peering_connection" "{key}" {{
+  vpc_id        = {vpc_ref}
+  peer_vpc_id   = {_hcl_string(props.get("peer_vpc_id", ""))}
+  auto_accept   = true
+  tags          = {{ Name = "{tag_name}" }}
+}}'''
+        return body, outputs
+
+    if kind == "flow_logs":
+        vpc = _ref(nodes, edges, {"vpc"}, node["id"])
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
+        body = f'''resource "aws_cloudwatch_log_group" "{key}" {{
+  name              = "/jetpack/{tag_name}/flow"
+  retention_in_days = 30
+}}
+
+resource "aws_iam_role" "{key}" {{
+  name = "{tag_name}-flow"
+  assume_role_policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect = "Allow"
+      Principal = {{ Service = "vpc-flow-logs.amazonaws.com" }}
+      Action = "sts:AssumeRole"
+    }}]
+  }})
+}}
+
+resource "aws_iam_role_policy" "{key}" {{
+  name = "{tag_name}-flow"
+  role = aws_iam_role.{key}.id
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [{{
+      Effect   = "Allow"
+      Action   = ["logs:CreateLogStream", "logs:PutLogEvents", "logs:DescribeLogGroups", "logs:DescribeLogStreams"]
+      Resource = "*"
+    }}]
+  }})
+}}
+
+resource "aws_flow_log" "{key}" {{
+  vpc_id               = {vpc_ref}
+  traffic_type         = {_hcl_string(props.get("traffic_type", "ALL"))}
+  log_destination_type = "cloud-watch-logs"
+  log_destination      = aws_cloudwatch_log_group.{key}.arn
+  iam_role_arn         = aws_iam_role.{key}.arn
+  tags                 = {{ Name = "{tag_name}" }}
 }}'''
         return body, outputs
 
@@ -233,11 +451,9 @@ resource "aws_nat_gateway" "{key}" {{
         tgw = _ref(nodes, edges, {"tgw"}, node["id"])
         vpc = _ref(nodes, edges, {"vpc"}, node["id"])
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
-        tgw_ref = f"aws_ec2_transit_gateway.{_slug(_props(tgw).get('name') or tgw['id'], 'tgw')}.id" if tgw else "null"
-        vpc_ref = f"aws_vpc.{_slug(_props(vpc).get('name') or vpc['id'], 'vpc')}.id" if vpc else "null"
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
+        tgw_ref = _tf_ref(tgw) if tgw else "null"
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
+        subnet_list = _join_refs(subnets) or "null"
         body = f'''resource "aws_ec2_transit_gateway_vpc_attachment" "{key}" {{
   transit_gateway_id = {tgw_ref}
   vpc_id             = {vpc_ref}
@@ -248,8 +464,18 @@ resource "aws_nat_gateway" "{key}" {{
 
     if kind == "security_group":
         vpc = _ref(nodes, edges, {"vpc"}, node["id"])
-        vpc_ref = f"aws_vpc.{_slug(_props(vpc).get('name') or vpc['id'], 'vpc')}.id" if vpc else "null"
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
         port = int(props.get("ingress_port") or 443)
+        ssh = ""
+        if props.get("allow_ssh"):
+            ssh = f'''
+  ingress {{
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = [{_hcl_string(props.get("ingress_cidr", "10.0.0.0/16"))}]
+  }}
+'''
         body = f'''resource "aws_security_group" "{key}" {{
   name        = "{tag_name}"
   description = {_hcl_string(props.get("description", "JetPack security group"))}
@@ -259,9 +485,9 @@ resource "aws_nat_gateway" "{key}" {{
     from_port   = {port}
     to_port     = {port}
     protocol    = "tcp"
-    cidr_blocks = [{_hcl_string(props.get("ingress_cidr", "0.0.0.0/0"))}]
+    cidr_blocks = [{_hcl_string(props.get("ingress_cidr", "10.0.0.0/16"))}]
   }}
-
+{ssh}
   egress {{
     from_port   = 0
     to_port     = 0
@@ -277,23 +503,34 @@ resource "aws_nat_gateway" "{key}" {{
         subnet = _ref(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
         role = _ref(nodes, edges, {"iam_role"}, node["id"])
-        subnet_ref = f"aws_subnet.{_slug(_props(subnet).get('name') or subnet['id'], 'subnet')}.id" if subnet else "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_ref = _tf_ref(subnet) if subnet else "null"
+        sg_list = _join_refs(sgs)
         profile = ""
         profile_line = ""
         if role:
-            role_key = _slug(_props(role).get("name") or role["id"], "iam_role")
             profile = f'''
 resource "aws_iam_instance_profile" "{key}" {{
   name = "{tag_name}-profile"
-  role = aws_iam_role.{role_key}.name
+  role = {_tf_ref(role, "name")}
 }}
 '''
             profile_line = f"  iam_instance_profile   = aws_iam_instance_profile.{key}.name\n"
-        else:
-            profile = ""
+        metadata = ""
+        if props.get("enforce_imdsv2", True):
+            metadata = '''
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
+'''
+        root = ""
+        if props.get("encrypted_root", True):
+            root = '''
+  root_block_device {
+    encrypted = true
+  }
+'''
         body = f'''data "aws_ssm_parameter" "{key}_ami" {{
   name = {_hcl_string(props.get("ami_ssm", "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"))}
 }}
@@ -303,19 +540,15 @@ resource "aws_instance" "{key}" {{
   instance_type          = {_hcl_string(props.get("instance_type", "t3.micro"))}
   subnet_id              = {subnet_ref}
   vpc_security_group_ids = [{sg_list}]
-{profile_line}  tags = {{ Name = "{tag_name}" }}
+{profile_line}{metadata}{root}  tags = {{ Name = "{tag_name}" }}
 }}'''
         return body, outputs
 
     if kind == "asg":
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_list = _join_refs(subnets) or "null"
+        sg_list = _join_refs(sgs)
         body = f'''data "aws_ssm_parameter" "{key}_ami" {{
   name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 }}
@@ -353,12 +586,8 @@ resource "aws_autoscaling_group" "{key}" {{
     if kind == "alb":
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_list = _join_refs(subnets) or "null"
+        sg_list = _join_refs(sgs)
         body = f'''resource "aws_lb" "{key}" {{
   name               = substr("{tag_name}", 0, 32)
   internal           = {_hcl_bool(props.get("internal", False))}
@@ -389,7 +618,7 @@ resource "aws_lb_listener" "{key}" {{
 }}'''
         # Simplify ALB vpc_id - the ternary above is fragile. Fix with cleaner approach.
         if subnets:
-            first = _slug(_props(subnets[0]).get("name") or subnets[0]["id"], "subnet")
+            vpc_from_subnet = _tf_ref(subnets[0], "vpc_id")
             body = f'''resource "aws_lb" "{key}" {{
   name               = substr(replace("{tag_name}", "_", "-"), 0, 32)
   internal           = {_hcl_bool(props.get("internal", False))}
@@ -403,7 +632,7 @@ resource "aws_lb_target_group" "{key}" {{
   name     = substr(replace("{tag_name}-tg", "_", "-"), 0, 32)
   port     = {int(props.get("listener_port") or 80)}
   protocol = "HTTP"
-  vpc_id   = aws_subnet.{first}.vpc_id
+  vpc_id   = {vpc_from_subnet}
   health_check {{
     path = "/"
   }}
@@ -423,16 +652,16 @@ resource "aws_lb_listener" "{key}" {{
     if kind == "eks":
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
         role = _ref(nodes, edges, {"iam_role"}, node["id"])
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
-        role_ref = f"aws_iam_role.{_slug(_props(role).get('name') or role['id'], 'iam_role')}.arn" if role else "null"
+        subnet_list = _join_refs(subnets) or "null"
+        role_ref = _tf_ref(role, "arn") if role else "null"
         body = f'''resource "aws_eks_cluster" "{key}" {{
   name     = "{tag_name}"
   role_arn = {role_ref}
   version  = {_hcl_string(props.get("version", "1.31"))}
   vpc_config {{
-    subnet_ids = [{subnet_list}]
+    subnet_ids              = [{subnet_list}]
+    endpoint_private_access = {_hcl_bool(props.get("endpoint_private", True))}
+    endpoint_public_access  = {_hcl_bool(props.get("endpoint_public", False))}
   }}
   tags = {{ Name = "{tag_name}" }}
 }}
@@ -454,12 +683,8 @@ resource "aws_eks_node_group" "{key}" {{
     if kind == "ecs":
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_list = _join_refs(subnets) or "null"
+        sg_list = _join_refs(sgs)
         body = f'''resource "aws_ecs_cluster" "{key}" {{
   name = "{tag_name}"
   tags = {{ Name = "{tag_name}" }}
@@ -501,7 +726,7 @@ resource "aws_ecs_service" "{key}" {{
   network_configuration {{
     subnets         = [{subnet_list}]
     security_groups = [{sg_list}]
-    assign_public_ip = true
+    assign_public_ip = {_hcl_bool(props.get("assign_public_ip", False))}
   }}
 }}'''
         return body, outputs
@@ -540,8 +765,8 @@ resource "aws_s3_bucket_versioning" "{key}" {{
         mounts = "\n".join(
             f'''resource "aws_efs_mount_target" "{key}_{idx}" {{
   file_system_id  = aws_efs_file_system.{key}.id
-  subnet_id       = aws_subnet.{_slug(_props(item).get("name") or item["id"], "subnet")}.id
-  security_groups = [{", ".join(f"aws_security_group.{_slug(_props(sg).get('name') or sg['id'], 'security_group')}.id" for sg in sgs)}]
+  subnet_id       = {_tf_ref(item)}
+  security_groups = [{_join_refs(sgs)}]
 }}'''
             for idx, item in enumerate(subnets)
         )
@@ -559,10 +784,8 @@ resource "aws_s3_bucket_versioning" "{key}" {{
         subnet = _ref(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
         s3 = _ref(nodes, edges, {"s3"}, node["id"])
-        subnet_ref = f"aws_subnet.{_slug(_props(subnet).get('name') or subnet['id'], 'subnet')}.id" if subnet else "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_ref = _tf_ref(subnet) if subnet else "null"
+        sg_list = _join_refs(sgs)
         import_path = ""
         if s3:
             s3_key = _slug(_props(s3).get("name") or s3["id"], "s3")
@@ -580,12 +803,8 @@ resource "aws_s3_bucket_versioning" "{key}" {{
     if kind == "rds":
         subnets = _refs(nodes, edges, {"subnet"}, node["id"])
         sgs = _refs(nodes, edges, {"security_group"}, node["id"])
-        subnet_list = ", ".join(
-            f"aws_subnet.{_slug(_props(item).get('name') or item['id'], 'subnet')}.id" for item in subnets
-        ) or "null"
-        sg_list = ", ".join(
-            f"aws_security_group.{_slug(_props(item).get('name') or item['id'], 'security_group')}.id" for item in sgs
-        )
+        subnet_list = _join_refs(subnets) or "null"
+        sg_list = _join_refs(sgs)
         body = f'''resource "aws_db_subnet_group" "{key}" {{
   name       = "{tag_name}-subnets"
   subnet_ids = [{subnet_list}]
@@ -603,6 +822,8 @@ resource "aws_db_instance" "{key}" {{
   username                = {_hcl_string(props.get("username", "appadmin"))}
   password                = var.db_password
   publicly_accessible     = {_hcl_bool(props.get("publicly_accessible", False))}
+  multi_az                = {_hcl_bool(props.get("multi_az", False))}
+  storage_encrypted       = {_hcl_bool(props.get("storage_encrypted", True))}
   skip_final_snapshot     = true
   deletion_protection     = false
   tags                    = {{ Name = "{tag_name}" }}
@@ -661,7 +882,7 @@ resource "aws_iam_access_key" "{key}" {{
 
     if kind == "lambda":
         role = _ref(nodes, edges, {"iam_role"}, node["id"])
-        role_ref = f"aws_iam_role.{_slug(_props(role).get('name') or role['id'], 'iam_role')}.arn" if role else "null"
+        role_ref = _tf_ref(role, "arn") if role else "null"
         body = f'''data "archive_file" "{key}" {{
   type        = "zip"
   output_path = "${{path.module}}/{key}.zip"

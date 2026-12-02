@@ -24,8 +24,11 @@ import aws_connect
 import charts
 import db
 import jetpack_catalog
+import jetpack_inventory
 import jetpack_runner
 import jetpack_tf
+import jetpack_topology
+import jetpack_wizards
 import pdf_report
 import report_catalog
 from aws_connect import REGIONS, REGION_CODES, AwsLinkError
@@ -195,6 +198,7 @@ def create_app():
         return render_template(
             "jetpack.html",
             catalog=jetpack_catalog.catalog(),
+            wizards=jetpack_wizards.all_wizards(),
             terraform_ready=bool(jetpack_runner.terraform_path()),
         )
 
@@ -1299,7 +1303,90 @@ def create_app():
 
     @app.get("/api/jetpack/catalog")
     def jetpack_catalog_api():
-        return jsonify(jetpack_catalog.catalog())
+        payload = jetpack_catalog.catalog()
+        payload["wizards"] = jetpack_wizards.all_wizards()
+        return jsonify(payload)
+
+    @app.post("/api/jetpack/inventory")
+    def jetpack_inventory_api():
+        try:
+            account, region, aws = _open_account()
+        except PortalError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except AwsLinkError as exc:
+            return jsonify({"error": str(exc)}), 400
+        try:
+            payload = jetpack_inventory.collect(aws, region)
+        except Exception as exc:  # noqa: BLE001
+            app.logger.exception("jetpack inventory failed")
+            return jsonify({"error": str(exc)}), 500
+        payload["account_id"] = account["account_id"]
+        payload["account_name"] = account["name"]
+        db.add_audit(
+            session.get("username"),
+            "JETPACK_INVENTORY",
+            f"{account['account_id']} {region} {payload.get('total', 0)}",
+            request.remote_addr,
+        )
+        return jsonify(payload)
+
+    @app.post("/api/jetpack/expand")
+    def jetpack_expand_api():
+        body = request.get_json(silent=True) or {}
+        service_type = (body.get("type") or "").strip()
+        if not service_type:
+            return jsonify({"error": "Choose a service type."}), 400
+        mode = (body.get("mode") or body.get("answers", {}).get("deploy_mode") or "create").strip()
+        if mode == "existing":
+            resource_id = (body.get("resource_id") or body.get("answers", {}).get("existing_id") or "").strip()
+            if not resource_id:
+                return jsonify({"error": "Choose an existing resource."}), 400
+            try:
+                _account, region, aws = _open_account()
+            except PortalError as exc:
+                return jsonify({"error": str(exc)}), 400
+            except AwsLinkError as exc:
+                return jsonify({"error": str(exc)}), 400
+            graph = jetpack_topology.discover(aws, region, service_type, resource_id)
+            db.add_audit(
+                session.get("username"),
+                "JETPACK_TOPOLOGY",
+                f"{service_type} {resource_id} nodes={len(graph.get('nodes') or [])}",
+                request.remote_addr,
+            )
+            return jsonify(graph)
+        graph = jetpack_wizards.expand_service(
+            service_type,
+            body.get("answers") or {},
+            float(body.get("x") or 80),
+            float(body.get("y") or 80),
+        )
+        return jsonify(graph)
+
+    @app.post("/api/jetpack/topology")
+    def jetpack_topology_api():
+        body = request.get_json(silent=True) or {}
+        service_type = (body.get("type") or "vpc").strip()
+        resource_id = (body.get("resource_id") or "").strip()
+        if not resource_id:
+            return jsonify({"error": "Choose a resource id."}), 400
+        try:
+            account, region, aws = _open_account()
+        except PortalError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except AwsLinkError as exc:
+            return jsonify({"error": str(exc)}), 400
+        graph = jetpack_topology.discover(aws, region, service_type, resource_id)
+        graph["account_id"] = account["account_id"]
+        graph["account_name"] = account["name"]
+        graph["region"] = region
+        db.add_audit(
+            session.get("username"),
+            "JETPACK_TOPOLOGY",
+            f"{service_type} {resource_id} nodes={len(graph.get('nodes') or [])}",
+            request.remote_addr,
+        )
+        return jsonify(graph)
 
     @app.get("/api/jetpack/workspaces")
     def jetpack_workspaces():

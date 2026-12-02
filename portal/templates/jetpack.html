@@ -5,12 +5,13 @@
 <link rel="stylesheet" href="{{ url_for('static', filename='jetpack.css') }}">
 <section class="jp" id="jetpack-app"
   data-catalog='{{ catalog|tojson }}'
+  data-wizards='{{ wizards|tojson }}'
   data-terraform="{{ '1' if terraform_ready else '0' }}">
   <header class="jp-hero">
     <div class="jp-hero-copy">
       <p class="jp-kicker">Platform</p>
       <h1>JetPack</h1>
-      <p class="lede">Design AWS infrastructure for the selected account. Drag services onto the canvas, connect them, and JetPack writes Terraform. Open the IDE when you want full control of the code.</p>
+      <p class="lede">Guided, secure infrastructure for the selected account. Drag a service to open its wizard, reuse existing AWS resources to avoid drift, and let JetPack write Terraform from the design.</p>
     </div>
     <div class="jp-hero-actions">
       <label class="jp-field">
@@ -31,6 +32,7 @@
     </div>
     <div class="jp-ops">
       <span class="jp-pill" id="jp-tf-status">{% if terraform_ready %}Terraform ready{% else %}Code only · install Terraform to plan/apply{% endif %}</span>
+      <button type="button" class="jp-btn ghost" id="jp-refresh-inventory">Refresh inventory</button>
       <button type="button" class="jp-btn ghost" id="jp-validate">Validate</button>
       <button type="button" class="jp-btn ghost" id="jp-plan">Plan</button>
       <button type="button" class="jp-btn warn" id="jp-apply">Apply</button>
@@ -44,15 +46,22 @@
     <aside class="jp-palette">
       <div class="jp-palette-head">
         <strong>Services</strong>
-        <p>Drag onto the canvas. Link related nodes so Terraform references wire up.</p>
+        <p>Drop a service to open its secure deployment wizard.</p>
       </div>
       <div id="jp-palette-list"></div>
+      <div class="jp-inventory">
+        <div class="jp-palette-head">
+          <strong>Existing in account</strong>
+          <p>Fetched with the console AWS connection for the selected account. Add these to avoid recreate drift.</p>
+        </div>
+        <div id="jp-inventory-list"><p class="jp-empty">Choose an account, then refresh inventory.</p></div>
+      </div>
     </aside>
 
     <div class="jp-canvas-wrap">
       <svg class="jp-wires" id="jp-wires"></svg>
       <div class="jp-canvas" id="jp-canvas" tabindex="0">
-        <div class="jp-canvas-hint" id="jp-hint">Drop a VPC to begin, then add subnets, security, compute, and data.</div>
+        <div class="jp-canvas-hint" id="jp-hint">Drop a VPC to open the network wizard, or add an existing VPC from inventory.</div>
       </div>
       <div class="jp-canvas-tools">
         <button type="button" class="jp-btn ghost" id="jp-fit">Fit</button>
@@ -103,5 +112,34 @@
     </div>
   </div>
 </section>
+
+<dialog class="jp-wizard" id="jp-wizard">
+  <form method="dialog" id="jp-wizard-form">
+    <header class="jp-wizard-head">
+      <div>
+        <p class="jp-kicker" id="jp-wizard-kicker">Guided deploy</p>
+        <h2 id="jp-wizard-title">Service wizard</h2>
+        <p id="jp-wizard-lede" class="lede"></p>
+      </div>
+      <button type="button" class="jp-btn ghost" id="jp-wizard-close">Close</button>
+    </header>
+    <div class="jp-mode-switch" id="jp-mode-switch" role="group" aria-label="Deploy mode">
+      <button type="button" class="jp-mode active" data-mode="create">Create new</button>
+      <button type="button" class="jp-mode" data-mode="existing">Use existing</button>
+    </div>
+    <div class="jp-wizard-security" id="jp-wizard-security"></div>
+    <div class="jp-wizard-steps" id="jp-wizard-steps"></div>
+    <div class="jp-wizard-body" id="jp-wizard-body"></div>
+    <footer class="jp-wizard-foot">
+      <button type="button" class="jp-btn ghost" id="jp-wizard-back">Back</button>
+      <div class="jp-wizard-foot-right">
+        <button type="button" class="jp-btn ghost" id="jp-wizard-cancel">Cancel</button>
+        <button type="button" class="jp-btn" id="jp-wizard-next">Continue</button>
+        <button type="submit" class="jp-btn" id="jp-wizard-finish" hidden>Place on canvas</button>
+      </div>
+    </footer>
+  </form>
+</dialog>
+
 <script src="{{ url_for('static', filename='jetpack.js') }}"></script>
 {% endblock %}
