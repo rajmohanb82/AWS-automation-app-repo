@@ -1,6 +1,18 @@
 FROM python:3.12-slim-bookworm
 
-RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin app
+ARG TERRAFORM_VERSION=1.10.5
+
+RUN useradd --create-home --uid 1000 --shell /usr/sbin/nologin app \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+    && curl -fsSL "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -o /tmp/terraform.zip \
+    && unzip /tmp/terraform.zip -d /usr/local/bin \
+    && chmod +x /usr/local/bin/terraform \
+    && rm -f /tmp/terraform.zip \
+    && apt-get purge -y curl unzip \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* \
+    && terraform version
 
 WORKDIR /app
 
@@ -15,7 +27,8 @@ ENV HOME=/home/app \
     HOST=0.0.0.0 \
     PORT=5080 \
     PORTAL_DB=/app/data/portal.db \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PATH="/usr/local/bin:${PATH}"
 
 EXPOSE 5080
 
