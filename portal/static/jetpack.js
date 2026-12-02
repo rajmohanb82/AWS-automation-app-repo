@@ -14,6 +14,7 @@
     selectedId: null,
     activeFile: "main.tf",
     linkFrom: null,
+    linkMode: false,
     dragging: null,
     inventory: null,
     wizard: null,
@@ -159,7 +160,7 @@
       note.textContent = state.inventory.notes.slice(0, 2).join(" · ");
       frag.appendChild(note);
     }
-    const order = ["vpc", "subnet", "igw", "nat", "tgw", "security_group", "ec2", "asg", "alb", "eks", "ecs", "s3", "efs", "rds", "iam_role"];
+    const order = ["vpc", "subnet", "igw", "nat", "nacl", "tgw", "security_group", "ec2", "asg", "alb", "eks", "ecs", "s3", "efs", "rds", "iam_role"];
     order.forEach((kind) => {
       const items = groups[kind] || [];
       if (!items.length) return;
@@ -187,17 +188,59 @@
     return state.graph.nodes.find((node) => node.id === id);
   }
 
+  function setLinkMode(enabled) {
+    state.linkMode = Boolean(enabled);
+    if (!state.linkMode) state.linkFrom = null;
+    const button = document.getElementById("jp-link-mode");
+    if (button) button.classList.toggle("active", state.linkMode);
+    els.canvas.classList.toggle("link-mode", state.linkMode);
+    setStatus(state.linkMode
+      ? "Link mode: click the source service, then the target service."
+      : "");
+    renderCanvas();
+  }
+
+  function handleLinkClick(nodeId) {
+    if (!state.linkFrom) {
+      state.linkFrom = nodeId;
+      setStatus(`Link source set · ${nodeById(nodeId)?.name || nodeId}. Click a target service.`);
+      renderCanvas();
+      return;
+    }
+    if (state.linkFrom === nodeId) {
+      state.linkFrom = null;
+      setStatus("Link cancelled.");
+      renderCanvas();
+      return;
+    }
+    addEdge(state.linkFrom, nodeId);
+    state.linkFrom = null;
+    state.linkMode = false;
+    const button = document.getElementById("jp-link-mode");
+    if (button) button.classList.remove("active");
+    els.canvas.classList.remove("link-mode");
+    setStatus("Link created. Save to regenerate Terraform references.");
+    renderCanvas();
+  }
+
   function renderCanvas() {
     els.hint.hidden = state.graph.nodes.length > 0;
     [...els.canvas.querySelectorAll(".jp-node")].forEach((node) => node.remove());
     state.graph.nodes.forEach((node) => {
       const spec = services[node.type] || { label: node.type, icon: "•", tone: "#64748b" };
       const el = document.createElement("div");
-      el.className = `jp-node${state.selectedId === node.id ? " selected" : ""}${node.mode === "existing" ? " existing" : ""}`;
+      el.className = `jp-node${state.selectedId === node.id ? " selected" : ""}${node.mode === "existing" ? " existing" : ""}${state.linkFrom === node.id ? " link-source" : ""}`;
       el.style.left = `${node.x}px`;
       el.style.top = `${node.y}px`;
       el.dataset.id = node.id;
       const badge = node.mode === "existing" ? `<span class="jp-badge">existing</span>` : "";
+      const meta = node.mode === "existing"
+        ? escapeAttr(node.resource_id || "")
+        : Object.entries(node.props || {})
+          .filter(([, value]) => value !== null && value !== undefined && typeof value !== "object")
+          .slice(0, 2)
+          .map(([key, value]) => `${key}: ${value}`)
+          .join(" · ") || "Configured by wizard";
       el.innerHTML = `
         <button type="button" class="jp-node-remove" title="Remove">×</button>
         <div class="jp-node-head">
@@ -207,15 +250,19 @@
             <small>${spec.label}</small>
           </div>
         </div>
-        <div class="jp-node-meta">${node.mode === "existing"
-          ? escapeAttr(node.resource_id || "")
-          : Object.entries(node.props || {}).slice(0, 2).map(([key, value]) => `${key}: ${value}`).join(" · ") || "Configured by wizard"}</div>
+        <div class="jp-node-meta">${meta}</div>
         <div class="jp-ports">
           <span class="jp-port in" data-port="in" title="Connect in"></span>
+          <button type="button" class="jp-link-btn" data-link="1" title="Create link from or to this service">Link</button>
           <span class="jp-port out" data-port="out" title="Connect out"></span>
         </div>`;
       el.addEventListener("mousedown", (event) => {
-        if (event.target.closest(".jp-port") || event.target.closest(".jp-node-remove")) return;
+        if (event.target.closest(".jp-port") || event.target.closest(".jp-node-remove") || event.target.closest("[data-link]")) return;
+        if (state.linkMode) {
+          event.preventDefault();
+          handleLinkClick(node.id);
+          return;
+        }
         selectNode(node.id);
         state.dragging = { id: node.id, ox: event.clientX - node.x, oy: event.clientY - node.y };
       });
@@ -223,16 +270,28 @@
         event.stopPropagation();
         removeNode(node.id);
       });
+      el.querySelector("[data-link]")?.addEventListener("click", (event) => {
+        event.stopPropagation();
+        handleLinkClick(node.id);
+      });
       el.querySelectorAll(".jp-port").forEach((port) => {
         port.addEventListener("mousedown", (event) => {
           event.stopPropagation();
           if (port.dataset.port === "out") {
             state.linkFrom = node.id;
-            setStatus("Click an input port on another service to connect.");
+            state.linkMode = true;
+            document.getElementById("jp-link-mode")?.classList.add("active");
+            els.canvas.classList.add("link-mode");
+            setStatus("Click another service (or its Link / in port) to connect.");
+            renderCanvas();
           } else if (state.linkFrom && state.linkFrom !== node.id) {
             addEdge(state.linkFrom, node.id);
             state.linkFrom = null;
+            state.linkMode = false;
+            document.getElementById("jp-link-mode")?.classList.remove("active");
+            els.canvas.classList.remove("link-mode");
             setStatus("Connected.");
+            renderCanvas();
           }
         });
       });
@@ -349,16 +408,48 @@
   }
 
   function openWizard(type, x, y, preset = {}) {
-    const spec = wizardSpec(type);
-    const answers = { deploy_mode: preset.mode || "create", existing_id: preset.existing_id || "" };
+    const mode = preset.mode || "create";
+    let spec = wizardSpec(type);
+    if (mode === "modify") {
+      const modifySteps = wizards[type]?.modify_steps || [{
+        id: "rules",
+        label: "Edit rules",
+        fields: [
+          { key: "ingress_rules", label: "Ingress rules", type: "rules", default: [] },
+          { key: "egress_rules", label: "Egress rules", type: "rules", default: [] },
+        ],
+      }];
+      spec = {
+        ...(wizards[type] || spec),
+        title: `Modify ${services[type]?.label || type}`,
+        lede: "Add or remove rules. For existing security groups JetPack emits managed rule resources against the live id.",
+        steps: JSON.parse(JSON.stringify(modifySteps)),
+      };
+    }
+    const answers = {
+      deploy_mode: mode,
+      existing_id: preset.existing_id || "",
+      target_node_id: preset.target_node_id || "",
+    };
     spec.steps.forEach((step) => {
       (step.fields || []).forEach((field) => {
-        answers[field.key] = field.default;
+        if (preset.answers && Object.prototype.hasOwnProperty.call(preset.answers, field.key)) {
+          answers[field.key] = preset.answers[field.key];
+        } else if (Array.isArray(field.default)) {
+          answers[field.key] = JSON.parse(JSON.stringify(field.default));
+        } else {
+          answers[field.key] = field.default;
+        }
       });
     });
-    state.wizard = { type, x, y, spec, answers, step: 0, mode: preset.mode || "create" };
+    state.wizard = { type, x, y, spec, answers, step: 0, mode };
+    const modifyBtn = document.querySelector('.jp-mode[data-mode="modify"]');
+    if (modifyBtn) modifyBtn.hidden = !(wizards[type]?.supports_modify || wizards[type]?.modify_steps);
     document.querySelectorAll(".jp-mode").forEach((button) => {
       button.classList.toggle("active", button.dataset.mode === state.wizard.mode);
+      if (button.dataset.mode === "modify") {
+        button.hidden = !(wizards[type]?.supports_modify || wizards[type]?.modify_steps);
+      }
     });
     renderWizard();
     if (typeof els.dialog.showModal === "function") els.dialog.showModal();
@@ -378,6 +469,93 @@
     ).join("");
   }
 
+  function resourceOptions(resourceTypes = [], selected = "", { multi = false } = {}) {
+    const types = resourceTypes.length ? resourceTypes : ["vpc"];
+    const selectedSet = new Set(
+      Array.isArray(selected)
+        ? selected.map(String)
+        : String(selected || "").split(",").map((item) => item.trim()).filter(Boolean),
+    );
+    const groups = [];
+    types.forEach((type) => {
+      const canvasNodes = state.graph.nodes.filter((node) => node.type === type);
+      if (canvasNodes.length) {
+        groups.push(`<optgroup label="Canvas · ${escapeAttr(services[type]?.label || type)}">` +
+          canvasNodes.map((node) => {
+            const value = `canvas:${node.id}`;
+            return `<option value="${escapeAttr(value)}" ${selectedSet.has(value) || selectedSet.has(node.id) ? "selected" : ""}>${escapeAttr(node.name || node.id)}${node.mode === "existing" ? " (existing)" : ""}</option>`;
+          }).join("") + "</optgroup>");
+      }
+      const inventoryItems = state.inventory?.groups?.[type] || [];
+      if (inventoryItems.length) {
+        groups.push(`<optgroup label="Inventory · ${escapeAttr(services[type]?.label || type)}">` +
+          inventoryItems.map((item) => {
+            const value = `inventory:${type}:${item.id}`;
+            return `<option value="${escapeAttr(value)}" ${selectedSet.has(value) || selectedSet.has(item.id) ? "selected" : ""}>${escapeAttr(item.name || item.id)} — ${escapeAttr(item.summary || item.id)}</option>`;
+          }).join("") + "</optgroup>");
+      }
+    });
+    if (!groups.length) {
+      return `<option value="">No ${types.map((type) => services[type]?.label || type).join("/")} on canvas or inventory — place one or refresh inventory</option>`;
+    }
+    const blank = multi ? "" : `<option value="">Select ${types.map((type) => services[type]?.label || type).join(" / ")}</option>`;
+    return blank + groups.join("");
+  }
+
+  function renderRulesEditor(field, rules) {
+    const rows = (Array.isArray(rules) ? rules : []).map((rule, index) => `
+      <div class="jp-rule-row" data-rule-index="${index}">
+        <select data-rule-key="protocol">
+          ${["tcp", "udp", "icmp", "-1"].map((proto) => `<option value="${proto}" ${String(rule.protocol || "tcp") === proto ? "selected" : ""}>${proto}</option>`).join("")}
+        </select>
+        <input data-rule-key="from_port" type="number" value="${escapeAttr(rule.from_port ?? 0)}" title="From port">
+        <input data-rule-key="to_port" type="number" value="${escapeAttr(rule.to_port ?? 0)}" title="To port">
+        <input data-rule-key="cidr" type="text" value="${escapeAttr(rule.cidr || "")}" placeholder="CIDR">
+        <input data-rule-key="description" type="text" value="${escapeAttr(rule.description || "")}" placeholder="Description">
+        <button type="button" class="jp-btn ghost" data-remove-rule="${index}">Remove</button>
+      </div>`).join("");
+    return `<div class="jp-rules-editor" data-rules-key="${escapeAttr(field.key)}">
+      <strong>${escapeAttr(field.label)}</strong>
+      ${rows || `<p class="jp-empty">No rules yet.</p>`}
+      <div class="jp-rules-actions">
+        <button type="button" class="jp-btn ghost" data-add-rule="${escapeAttr(field.key)}">Add rule</button>
+      </div>
+    </div>`;
+  }
+
+  function syncRulesFromDom(key) {
+    const editor = els.wizardBody.querySelector(`[data-rules-key="${key}"]`);
+    if (!editor || !state.wizard) return;
+    const rules = [];
+    editor.querySelectorAll(".jp-rule-row").forEach((row) => {
+      const rule = {};
+      row.querySelectorAll("[data-rule-key]").forEach((input) => {
+        let value = input.value;
+        if (input.dataset.ruleKey === "from_port" || input.dataset.ruleKey === "to_port") value = Number(value);
+        rule[input.dataset.ruleKey] = value;
+      });
+      rule.direction = key.startsWith("egress") ? "egress" : "ingress";
+      rules.push(rule);
+    });
+    state.wizard.answers[key] = rules;
+  }
+
+  function validateWizardStep(wizard) {
+    const current = wizard.spec.steps[wizard.step];
+    if (!current) return null;
+    for (const field of current.fields || []) {
+      if (!field.required) continue;
+      const value = wizard.answers[field.key];
+      if (field.type === "resource" && !value) {
+        return `Select ${field.label} before continuing.`;
+      }
+      if (field.type === "resource_multi" && (!Array.isArray(value) || !value.length)) {
+        return `Select at least one ${field.label} before continuing.`;
+      }
+    }
+    return null;
+  }
+
   function renderWizard() {
     const wizard = state.wizard;
     if (!wizard) return;
@@ -385,7 +563,9 @@
     els.wizardTitle.textContent = spec.title;
     els.wizardLede.textContent = mode === "existing"
       ? "Choose a live resource. JetPack maps related infrastructure onto the canvas with wired links and generates Terraform data sources."
-      : (spec.lede || "");
+      : mode === "modify"
+        ? (spec.lede || "Modify managed properties for the selected existing resource.")
+        : (spec.lede || "");
     els.wizardSecurity.innerHTML = `<strong>Security & compliance</strong><ul>${(spec.security || [])
       .map((item) => `<li>${escapeAttr(item)}</li>`)
       .join("")}</ul>`;
@@ -396,7 +576,7 @@
         <label>Existing ${escapeAttr(services[wizard.type]?.label || wizard.type)}
           <select data-key="existing_id">${existingOptions(wizard.type)}</select>
         </label>
-        <p class="jp-empty">For VPC this pulls subnets, IGW, NAT, security groups, peering, flow logs, CloudWatch, and related EC2, then wires them on the canvas.</p>`;
+        <p class="jp-empty">Refresh inventory if the list is empty. JetPack wires related infrastructure onto the canvas.</p>`;
       const select = els.wizardBody.querySelector('[data-key="existing_id"]');
       if (answers.existing_id) select.value = answers.existing_id;
       select.addEventListener("change", () => { answers.existing_id = select.value; });
@@ -407,57 +587,118 @@
       return;
     }
 
-    const current = spec.steps[step];
+    const current = spec.steps[step] || { fields: [] };
     els.wizardSteps.innerHTML = spec.steps
       .map((item, index) => `<span class="jp-step-pill${index === step ? " active" : ""}${index < step ? " done" : ""}">${index + 1}. ${escapeAttr(item.label)}</span>`)
       .join("");
     els.wizardBody.innerHTML = (current.fields || [])
       .map((field) => {
         const value = answers[field.key];
+        const hint = field.hint ? `<small class="jp-empty">${escapeAttr(field.hint)}</small>` : "";
         if (field.type === "bool") {
           return `<label>${escapeAttr(field.label)}
             <select data-key="${escapeAttr(field.key)}">
               <option value="true" ${value ? "selected" : ""}>Yes</option>
               <option value="false" ${!value ? "selected" : ""}>No</option>
-            </select></label>`;
+            </select>${hint}</label>`;
         }
         if (field.type === "select") {
           return `<label>${escapeAttr(field.label)}
             <select data-key="${escapeAttr(field.key)}">
               ${(field.options || []).map((option) => `<option value="${escapeAttr(option.value)}" ${String(option.value) === String(value) ? "selected" : ""}>${escapeAttr(option.label)}</option>`).join("")}
-            </select></label>`;
+            </select>${hint}</label>`;
+        }
+        if (field.type === "resource") {
+          return `<label>${escapeAttr(field.label)}${field.required ? " *" : ""}
+            <select data-key="${escapeAttr(field.key)}">${resourceOptions(field.resource_types || [], value)}</select>
+            ${hint}</label>`;
+        }
+        if (field.type === "resource_multi") {
+          return `<label>${escapeAttr(field.label)}${field.required ? " *" : ""}
+            <select data-key="${escapeAttr(field.key)}" multiple size="5">${resourceOptions(field.resource_types || [], value, { multi: true })}</select>
+            ${hint}</label>`;
+        }
+        if (field.type === "rules") {
+          return renderRulesEditor(field, value);
         }
         return `<label>${escapeAttr(field.label)}
           <input data-key="${escapeAttr(field.key)}" type="${field.type === "number" ? "number" : "text"}" value="${escapeAttr(value ?? "")}">
-        </label>`;
+          ${hint}</label>`;
       })
       .join("");
     els.wizardBody.querySelectorAll("[data-key]").forEach((input) => {
-      input.addEventListener("change", () => {
+      const handler = () => {
         let value = input.value;
         const field = current.fields.find((item) => item.key === input.dataset.key);
         if (field?.type === "bool") value = value === "true";
         else if (field?.type === "number" || (field?.type === "select" && typeof field.default === "number")) value = Number(value);
+        else if (field?.type === "resource_multi") {
+          value = Array.from(input.selectedOptions || []).map((option) => option.value).filter(Boolean);
+        }
         answers[input.dataset.key] = value;
+      };
+      input.addEventListener("change", handler);
+      input.addEventListener("input", handler);
+    });
+    els.wizardBody.querySelectorAll("[data-add-rule]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const key = button.dataset.addRule;
+        syncRulesFromDom(key);
+        const rules = Array.isArray(answers[key]) ? answers[key] : [];
+        rules.push({
+          direction: key.startsWith("egress") ? "egress" : "ingress",
+          protocol: "tcp",
+          from_port: 443,
+          to_port: 443,
+          cidr: "10.0.0.0/16",
+          description: "New rule",
+        });
+        answers[key] = rules;
+        renderWizard();
+      });
+    });
+    els.wizardBody.querySelectorAll("[data-remove-rule]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const editor = button.closest("[data-rules-key]");
+        const key = editor?.dataset.rulesKey;
+        if (!key) return;
+        syncRulesFromDom(key);
+        const index = Number(button.dataset.removeRule);
+        answers[key] = (answers[key] || []).filter((_, itemIndex) => itemIndex !== index);
+        renderWizard();
+      });
+    });
+    els.wizardBody.querySelectorAll(".jp-rule-row [data-rule-key]").forEach((input) => {
+      input.addEventListener("change", () => {
+        const key = input.closest("[data-rules-key]")?.dataset.rulesKey;
+        if (key) syncRulesFromDom(key);
       });
     });
     els.wizardBack.disabled = step === 0;
     const last = step >= spec.steps.length - 1;
     els.wizardNext.hidden = last;
     els.wizardFinish.hidden = !last;
-    els.wizardFinish.textContent = "Place on canvas";
+    els.wizardFinish.textContent = mode === "modify" ? "Apply changes" : "Place on canvas";
   }
 
   function collectWizardAnswers() {
     const wizard = state.wizard;
     if (!wizard) return {};
+    const current = wizard.spec.steps[wizard.step];
+    if (!current) return wizard.answers;
     els.wizardBody.querySelectorAll("[data-key]").forEach((input) => {
       let value = input.value;
-      const field = wizard.spec.steps[wizard.step].fields.find((item) => item.key === input.dataset.key);
+      const field = (current.fields || []).find((item) => item.key === input.dataset.key);
       if (field?.type === "bool") value = value === "true";
       else if (field?.type === "number") value = Number(value);
       else if (field?.type === "select" && typeof field.default === "number") value = Number(value);
+      else if (field?.type === "resource_multi") {
+        value = Array.from(input.selectedOptions || []).map((option) => option.value).filter(Boolean);
+      }
       wizard.answers[input.dataset.key] = value;
+    });
+    els.wizardBody.querySelectorAll("[data-rules-key]").forEach((editor) => {
+      syncRulesFromDom(editor.dataset.rulesKey);
     });
     return wizard.answers;
   }
@@ -466,6 +707,11 @@
     const wizard = state.wizard;
     if (!wizard) return;
     collectWizardAnswers();
+    const stepError = validateWizardStep(wizard);
+    if (stepError) {
+      setStatus(stepError, true);
+      return;
+    }
     try {
       if (wizard.mode === "existing") {
         const resourceId = wizard.answers.existing_id;
@@ -476,6 +722,39 @@
         closeWizard();
         await mapExisting(wizard.type, resourceId);
         return;
+      }
+      if (wizard.mode === "modify") {
+        const targetId = wizard.answers.target_node_id;
+        const node = nodeById(targetId);
+        if (!node) {
+          setStatus("Select an existing resource on the canvas to modify.", true);
+          return;
+        }
+        node.props = {
+          ...(node.props || {}),
+          ingress_rules: wizard.answers.ingress_rules || [],
+          egress_rules: wizard.answers.egress_rules || [],
+          rule_action: wizard.answers.rule_action || "replace_managed",
+        };
+        state.selectedId = node.id;
+        closeWizard();
+        renderCanvas();
+        setStatus("Updated managed rules on the existing security group. Save to regenerate Terraform.");
+        return;
+      }
+      for (const step of wizard.spec.steps || []) {
+        for (const field of step.fields || []) {
+          if (!field.required) continue;
+          const value = wizard.answers[field.key];
+          if (field.type === "resource" && !value) {
+            setStatus(`Select ${field.label} before placing this service.`, true);
+            return;
+          }
+          if (field.type === "resource_multi" && (!Array.isArray(value) || !value.length)) {
+            setStatus(`Select at least one ${field.label} before placing this service.`, true);
+            return;
+          }
+        }
       }
       const expanded = await api("/api/jetpack/expand", {
         method: "POST",
@@ -493,10 +772,28 @@
       renderCanvas();
       setStatus(wizard.type === "vpc"
         ? "New VPC pack placed with wired subnets and gateways. Save to generate Terraform."
-        : `${services[wizard.type]?.label || wizard.type} placed with secure defaults.`);
+        : `${services[wizard.type]?.label || wizard.type} placed and linked from wizard associations.`);
     } catch (error) {
       setStatus(error.message, true);
     }
+  }
+
+  function linkedSummary(node) {
+    const incoming = state.graph.edges
+      .filter((edge) => edge.to === node.id)
+      .map((edge) => nodeById(edge.from))
+      .filter(Boolean);
+    const outgoing = state.graph.edges
+      .filter((edge) => edge.from === node.id)
+      .map((edge) => nodeById(edge.to))
+      .filter(Boolean);
+    if (!incoming.length && !outgoing.length) {
+      return `<p class="jp-empty">No links yet. Use <strong>Create link</strong> or the node Link button.</p>`;
+    }
+    return `<div class="jp-edge-list">
+      ${incoming.map((item) => `<button type="button" class="jp-btn ghost" data-jump="${escapeAttr(item.id)}">← ${escapeAttr(item.name || item.id)} (${escapeAttr(item.type)})</button>`).join("")}
+      ${outgoing.map((item) => `<button type="button" class="jp-btn ghost" data-jump="${escapeAttr(item.id)}">${escapeAttr(item.name || item.id)} (${escapeAttr(item.type)}) →</button>`).join("")}
+    </div>`;
   }
 
   function renderInspector() {
@@ -506,20 +803,43 @@
       return;
     }
     const spec = services[node.type] || { label: node.type, defaults: {} };
+    const canModifySg = node.type === "security_group";
     if (node.mode === "existing") {
+      const ingress = node.props?.ingress_rules || [];
+      const egress = node.props?.egress_rules || [];
       els.inspector.innerHTML = `
         <p><strong>${spec.label}</strong> <span class="jp-badge">existing</span></p>
         <p class="jp-empty">Referenced as ${escapeAttr(node.resource_id || "")}. JetPack emits Terraform that points at the live AWS resource.</p>
+        ${canModifySg ? `<p><strong>Managed rules</strong></p>
+          <p class="jp-empty">Ingress ${ingress.length} · Egress ${egress.length}</p>
+          <button type="button" class="jp-btn" id="jp-modify-rules">Add / remove rules</button>` : ""}
         <button type="button" class="jp-btn" id="jp-remap">Refresh wired topology</button>
-        <button type="button" class="jp-btn ghost" id="jp-unlink">Remove links</button>`;
+        <button type="button" class="jp-btn ghost" id="jp-link-here">Create link from here</button>
+        <button type="button" class="jp-btn ghost" id="jp-unlink">Remove links</button>
+        ${linkedSummary(node)}`;
       els.inspector.querySelector("#jp-remap")?.addEventListener("click", () => {
         mapExisting(node.type, node.resource_id).catch((error) => setStatus(error.message, true));
       });
+      els.inspector.querySelector("#jp-modify-rules")?.addEventListener("click", () => {
+        openWizard(node.type, node.x, node.y, {
+          mode: "modify",
+          target_node_id: node.id,
+          existing_id: node.resource_id,
+          answers: {
+            ingress_rules: ingress.length ? ingress : [{ protocol: "tcp", from_port: 443, to_port: 443, cidr: "10.0.0.0/16", description: "HTTPS" }],
+            egress_rules: egress,
+            rule_action: node.props?.rule_action || "replace_managed",
+          },
+        });
+      });
     } else {
-      const fields = Object.keys({ ...(spec.defaults || {}), ...(node.props || {}) });
+      const fields = Object.keys({ ...(spec.defaults || {}), ...(node.props || {}) })
+        .filter((key) => !["ingress_rules", "egress_rules"].includes(key));
+      const showRules = canModifySg || node.type === "nacl";
       els.inspector.innerHTML = `
         <p><strong>${spec.label}</strong></p>
         <button type="button" class="jp-btn ghost" id="jp-rewizard">Open wizard again</button>
+        ${showRules ? `<button type="button" class="jp-btn" id="jp-edit-rules">Edit rules</button>` : ""}
         <label>Display name<input data-field="name" value="${escapeAttr(node.name || "")}"></label>
         ${fields.map((key) => {
           const value = node.props?.[key] ?? "";
@@ -529,11 +849,27 @@
               <option value="false" ${!value ? "selected" : ""}>false</option>
             </select></label>`;
           }
+          if (typeof value === "object") return "";
           return `<label>${key}<input data-prop="${escapeAttr(key)}" value="${escapeAttr(String(value))}"></label>`;
         }).join("")}
-        <button type="button" class="jp-btn ghost" id="jp-unlink">Remove links</button>`;
+        ${showRules ? `<p class="jp-empty">Ingress ${(node.props?.ingress_rules || []).length} · Egress ${(node.props?.egress_rules || []).length}</p>` : ""}
+        <button type="button" class="jp-btn ghost" id="jp-link-here">Create link from here</button>
+        <button type="button" class="jp-btn ghost" id="jp-unlink">Remove links</button>
+        ${linkedSummary(node)}`;
       els.inspector.querySelector("#jp-rewizard")?.addEventListener("click", () => {
-        openWizard(node.type, node.x, node.y);
+        openWizard(node.type, node.x, node.y, { answers: { ...(node.props || {}), name: node.name } });
+      });
+      els.inspector.querySelector("#jp-edit-rules")?.addEventListener("click", () => {
+        openWizard(node.type, node.x, node.y, {
+          mode: "modify",
+          target_node_id: node.id,
+          answers: {
+            ...(node.props || {}),
+            name: node.name,
+            ingress_rules: node.props?.ingress_rules || [],
+            egress_rules: node.props?.egress_rules || [],
+          },
+        });
       });
       els.inspector.querySelector('[data-field="name"]')?.addEventListener("input", (event) => {
         node.name = event.target.value;
@@ -552,6 +888,17 @@
     els.inspector.querySelector("#jp-unlink")?.addEventListener("click", () => {
       state.graph.edges = state.graph.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id);
       renderCanvas();
+    });
+    els.inspector.querySelector("#jp-link-here")?.addEventListener("click", () => {
+      state.linkMode = true;
+      state.linkFrom = node.id;
+      document.getElementById("jp-link-mode")?.classList.add("active");
+      els.canvas.classList.add("link-mode");
+      setStatus(`Link source set · ${node.name || node.id}. Click a target service.`);
+      renderCanvas();
+    });
+    els.inspector.querySelectorAll("[data-jump]").forEach((button) => {
+      button.addEventListener("click", () => selectNode(button.dataset.jump));
     });
   }
 
@@ -763,6 +1110,9 @@
   document.getElementById("jp-fit").addEventListener("click", () => {
     els.canvas.scrollTo({ left: 0, top: 0, behavior: "smooth" });
   });
+  document.getElementById("jp-link-mode")?.addEventListener("click", () => {
+    setLinkMode(!state.linkMode);
+  });
   document.getElementById("jp-refresh-inventory").addEventListener("click", () => refreshInventory());
   document.getElementById("jp-validate").addEventListener("click", () => runAction("validate"));
   document.getElementById("jp-plan").addEventListener("click", () => runAction("plan"));
@@ -794,13 +1144,36 @@
   document.querySelectorAll(".jp-mode").forEach((button) => {
     button.addEventListener("click", async () => {
       if (!state.wizard) return;
-      state.wizard.mode = button.dataset.mode;
+      const nextMode = button.dataset.mode;
+      if (nextMode === "modify" && !(wizards[state.wizard.type]?.modify_steps || wizards[state.wizard.type]?.supports_modify)) {
+        setStatus("Modify mode is available for security groups on the canvas.", true);
+        return;
+      }
+      state.wizard.mode = nextMode;
       state.wizard.answers.deploy_mode = state.wizard.mode;
       state.wizard.step = 0;
+      if (nextMode === "modify" && wizards[state.wizard.type]?.modify_steps) {
+        state.wizard.spec = {
+          ...wizards[state.wizard.type],
+          title: `Modify ${services[state.wizard.type]?.label || state.wizard.type}`,
+          lede: "Update managed rules for an existing resource already on the canvas.",
+          steps: JSON.parse(JSON.stringify(wizards[state.wizard.type].modify_steps)),
+        };
+        if (!state.wizard.answers.target_node_id && state.selectedId) {
+          const selected = nodeById(state.selectedId);
+          if (selected?.type === state.wizard.type) {
+            state.wizard.answers.target_node_id = selected.id;
+            state.wizard.answers.ingress_rules = selected.props?.ingress_rules || [];
+            state.wizard.answers.egress_rules = selected.props?.egress_rules || [];
+          }
+        }
+      } else if (nextMode === "create") {
+        state.wizard.spec = wizardSpec(state.wizard.type);
+      }
       document.querySelectorAll(".jp-mode").forEach((item) => {
         item.classList.toggle("active", item.dataset.mode === state.wizard.mode);
       });
-      if (state.wizard.mode === "existing" && !state.inventory) {
+      if ((state.wizard.mode === "existing" || state.wizard.mode === "create") && !state.inventory) {
         try { await refreshInventory(); } catch (_error) { /* wizard still opens */ }
       }
       renderWizard();
@@ -817,6 +1190,11 @@
   });
   els.wizardNext.addEventListener("click", () => {
     collectWizardAnswers();
+    const error = validateWizardStep(state.wizard);
+    if (error) {
+      setStatus(error, true);
+      return;
+    }
     if (state.wizard.step < state.wizard.spec.steps.length - 1) {
       state.wizard.step += 1;
       renderWizard();

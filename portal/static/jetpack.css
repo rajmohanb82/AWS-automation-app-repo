@@ -301,6 +301,21 @@ body[data-page="jetpack"] main {
   color: #e2e8f0;
   border-color: rgba(148, 163, 184, 0.25);
 }
+.jp-canvas-tools #jp-link-mode.active {
+  background: #0f766e;
+  border-color: #14b8a6;
+  color: #ecfeff;
+}
+.jp-canvas.link-mode {
+  cursor: crosshair;
+}
+.jp-canvas.link-mode .jp-node {
+  outline: 1px dashed rgba(20, 184, 166, 0.55);
+}
+.jp-node.link-source {
+  outline: 2px solid #ff9900;
+  box-shadow: 0 0 0 4px rgba(255, 153, 0, 0.2);
+}
 
 .jp-node {
   position: absolute;
@@ -335,11 +350,13 @@ body[data-page="jetpack"] main {
 .jp-ports {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 8px;
   padding: 0 10px 10px;
 }
 .jp-port {
-  width: 12px;
-  height: 12px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 2px solid #14b8a6;
   background: #0b1728;
@@ -347,6 +364,49 @@ body[data-page="jetpack"] main {
   cursor: crosshair;
 }
 .jp-port.out { border-color: #ff9900; }
+.jp-link-btn {
+  flex: 1;
+  border: 1px solid rgba(20, 184, 166, 0.45);
+  background: rgba(15, 118, 110, 0.18);
+  color: #99f6e4;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.jp-link-btn:hover {
+  background: rgba(15, 118, 110, 0.35);
+}
+.jp-rules-editor {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--wiz-line);
+  border-radius: 12px;
+  background: var(--wiz-soft);
+}
+.jp-rules-editor .jp-rule-row {
+  display: grid;
+  grid-template-columns: 70px 70px 70px 1fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.jp-rules-editor input,
+.jp-rules-editor select {
+  min-width: 0;
+}
+.jp-rules-actions {
+  display: flex;
+  gap: 8px;
+}
+.jp-edge-list {
+  display: grid;
+  gap: 6px;
+  margin-top: 4px;
+}
+.jp-edge-list button {
+  text-align: left;
+}
 .jp-node-remove {
   position: absolute;
   top: 8px;

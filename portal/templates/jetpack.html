@@ -64,6 +64,7 @@
         <div class="jp-canvas-hint" id="jp-hint">Drop a VPC to open the network wizard, or add an existing VPC from inventory.</div>
       </div>
       <div class="jp-canvas-tools">
+        <button type="button" class="jp-btn" id="jp-link-mode" title="Click source, then target to create a link">Create link</button>
         <button type="button" class="jp-btn ghost" id="jp-fit">Fit</button>
         <button type="button" class="jp-btn ghost" id="jp-clear">Clear canvas</button>
       </div>
@@ -114,7 +115,7 @@
 </section>
 
 <dialog class="jp-wizard" id="jp-wizard">
-  <form method="dialog" id="jp-wizard-form">
+  <form method="post" id="jp-wizard-form" action="#">
     <header class="jp-wizard-head">
       <div>
         <p class="jp-kicker" id="jp-wizard-kicker">Guided deploy</p>
@@ -126,6 +127,7 @@
     <div class="jp-mode-switch" id="jp-mode-switch" role="group" aria-label="Deploy mode">
       <button type="button" class="jp-mode active" data-mode="create">Create new</button>
       <button type="button" class="jp-mode" data-mode="existing">Use existing</button>
+      <button type="button" class="jp-mode" data-mode="modify" hidden>Modify existing</button>
     </div>
     <div class="jp-wizard-security" id="jp-wizard-security"></div>
     <div class="jp-wizard-steps" id="jp-wizard-steps"></div>

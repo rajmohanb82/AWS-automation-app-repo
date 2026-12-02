@@ -76,6 +76,20 @@ def collect(session, region: str) -> dict:
     ][:80])
     add("security_group", sgs, note)
 
+    nacls, note = _safe("Network ACL", lambda: [
+        {
+            "id": item["NetworkAclId"],
+            "name": _tag_name(item.get("Tags")) or item["NetworkAclId"],
+            "vpc_id": item.get("VpcId") or "",
+            "default": bool(item.get("IsDefault")),
+            "type": "nacl",
+            "summary": f"{'default · ' if item.get('IsDefault') else ''}{item.get('VpcId') or ''}",
+        }
+        for item in ec2().describe_network_acls().get("NetworkAcls", [])
+        if not item.get("IsDefault")
+    ][:80])
+    add("nacl", nacls, note)
+
     igws, note = _safe("Internet gateway", lambda: [
         {
             "id": item["InternetGatewayId"],

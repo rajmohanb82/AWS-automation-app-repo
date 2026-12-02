@@ -74,6 +74,7 @@ _TF_TYPES = {
     "tgw": "aws_ec2_transit_gateway",
     "tgw_attachment": "aws_ec2_transit_gateway_vpc_attachment",
     "security_group": "aws_security_group",
+    "nacl": "aws_network_acl",
     "ec2": "aws_instance",
     "asg": "aws_autoscaling_group",
     "alb": "aws_lb",
@@ -282,9 +283,52 @@ Manual edits in the IDE are kept when you choose **Keep IDE code**. Choosing **S
 """
 
 
+def _existing_sg_managed_rules(node: dict, props: dict) -> tuple[str | None, list[str]]:
+    """Data source for an existing SG plus JetPack-managed ingress/egress rule resources."""
+    base, outputs = _existing_block(node)
+    key = _node_key(node)
+    sg_id = _tf_ref(node)
+    chunks = [base or ""]
+    ingress_rules = list(props.get("ingress_rules") or [])
+    egress_rules = list(props.get("egress_rules") or [])
+    if not ingress_rules and not egress_rules:
+        return base, outputs
+    chunks.append(f"# JetPack-managed rules for existing security group {_slug(node.get('name') or key)}")
+    for index, rule in enumerate(ingress_rules):
+        protocol = rule.get("protocol") or "tcp"
+        from_port = int(rule.get("from_port") or 0)
+        to_port = int(rule.get("to_port") or from_port)
+        chunks.append(f'''
+resource "aws_vpc_security_group_ingress_rule" "{key}_in_{index}" {{
+  security_group_id = {sg_id}
+  cidr_ipv4         = {_hcl_string(rule.get("cidr") or "0.0.0.0/0")}
+  from_port         = {from_port}
+  to_port           = {to_port}
+  ip_protocol       = {_hcl_string(protocol)}
+  description       = {_hcl_string(rule.get("description") or f"ingress-{index}")}
+}}''')
+    for index, rule in enumerate(egress_rules):
+        protocol = rule.get("protocol") or "-1"
+        from_port = int(rule.get("from_port") or 0)
+        to_port = int(rule.get("to_port") or from_port)
+        chunks.append(f'''
+resource "aws_vpc_security_group_egress_rule" "{key}_eg_{index}" {{
+  security_group_id = {sg_id}
+  cidr_ipv4         = {_hcl_string(rule.get("cidr") or "0.0.0.0/0")}
+  from_port         = {from_port}
+  to_port           = {to_port}
+  ip_protocol       = {_hcl_string(protocol)}
+  description       = {_hcl_string(rule.get("description") or f"egress-{index}")}
+}}''')
+    return "\n".join(chunk for chunk in chunks if chunk).strip() + "\n", outputs
+
+
 def _resource_block(node: dict, nodes: dict[str, dict], edges: list[dict]) -> tuple[str | None, list[str]]:
     kind = node.get("type")
     if node.get("mode") == "existing":
+        props = _props(node)
+        if kind == "security_group" and (props.get("ingress_rules") or props.get("egress_rules")):
+            return _existing_sg_managed_rules(node, props)
         return _existing_block(node)
     props = _props(node)
     key = _slug(props.get("name") or node.get("name") or node["id"], kind or "resource")
@@ -372,15 +416,32 @@ resource "aws_iam_role_policy" "{key}_flow" {{
     if kind == "nat":
         subnet = _ref(nodes, edges, {"subnet"}, node["id"])
         subnet_ref = _tf_ref(subnet) if subnet else "null"
-        body = f'''resource "aws_eip" "{key}" {{
+        connectivity = props.get("connectivity_type") or "public"
+        eip_mode = props.get("eip_mode") or ("none" if connectivity == "private" else "allocate")
+        if connectivity == "private":
+            body = f'''resource "aws_nat_gateway" "{key}" {{
+  connectivity_type = "private"
+  subnet_id         = {subnet_ref}
+  tags              = {{ Name = "{tag_name}" }}
+}}'''
+        elif eip_mode == "existing" and props.get("eip_allocation_id"):
+            body = f'''resource "aws_nat_gateway" "{key}" {{
+  connectivity_type = "public"
+  allocation_id     = {_hcl_string(props.get("eip_allocation_id"))}
+  subnet_id         = {subnet_ref}
+  tags              = {{ Name = "{tag_name}" }}
+}}'''
+        else:
+            body = f'''resource "aws_eip" "{key}" {{
   domain = "vpc"
   tags   = {{ Name = "{tag_name}-eip" }}
 }}
 
 resource "aws_nat_gateway" "{key}" {{
-  allocation_id = aws_eip.{key}.id
-  subnet_id     = {subnet_ref}
-  tags          = {{ Name = "{tag_name}" }}
+  connectivity_type = "public"
+  allocation_id     = aws_eip.{key}.id
+  subnet_id         = {subnet_ref}
+  tags              = {{ Name = "{tag_name}" }}
 }}'''
         return body, outputs
 
@@ -465,38 +526,100 @@ resource "aws_flow_log" "{key}" {{
     if kind == "security_group":
         vpc = _ref(nodes, edges, {"vpc"}, node["id"])
         vpc_ref = _tf_ref(vpc) if vpc else "null"
-        port = int(props.get("ingress_port") or 443)
-        ssh = ""
+        ingress_rules = list(props.get("ingress_rules") or [])
+        egress_rules = list(props.get("egress_rules") or [])
+        if not ingress_rules and props.get("ingress_port"):
+            ingress_rules = [{
+                "protocol": "tcp",
+                "from_port": int(props.get("ingress_port") or 443),
+                "to_port": int(props.get("ingress_port") or 443),
+                "cidr": props.get("ingress_cidr") or "10.0.0.0/16",
+                "description": "Wizard ingress",
+            }]
         if props.get("allow_ssh"):
-            ssh = f'''
-  ingress {{
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = [{_hcl_string(props.get("ingress_cidr", "10.0.0.0/16"))}]
-  }}
-'''
+            ingress_rules.append({
+                "protocol": "tcp",
+                "from_port": 22,
+                "to_port": 22,
+                "cidr": (ingress_rules[0].get("cidr") if ingress_rules else None) or props.get("ingress_cidr") or "10.0.0.0/16",
+                "description": "SSH",
+            })
+        if not egress_rules:
+            egress_rules = [{
+                "protocol": "-1",
+                "from_port": 0,
+                "to_port": 0,
+                "cidr": "0.0.0.0/0",
+                "description": "Allow all egress",
+            }]
+
+        def _sg_block(rule: dict, direction: str) -> str:
+            protocol = rule.get("protocol") or "tcp"
+            from_port = int(rule.get("from_port") or 0)
+            to_port = int(rule.get("to_port") or from_port)
+            cidr = rule.get("cidr") or "0.0.0.0/0"
+            description = rule.get("description") or direction
+            return f'''
+  {direction} {{
+    description = {_hcl_string(description)}
+    from_port   = {from_port}
+    to_port     = {to_port}
+    protocol    = {_hcl_string(protocol)}
+    cidr_blocks = [{_hcl_string(cidr)}]
+  }}'''
+
+        ingress_hcl = "".join(_sg_block(rule, "ingress") for rule in ingress_rules)
+        egress_hcl = "".join(_sg_block(rule, "egress") for rule in egress_rules)
+
         body = f'''resource "aws_security_group" "{key}" {{
   name        = "{tag_name}"
   description = {_hcl_string(props.get("description", "JetPack security group"))}
   vpc_id      = {vpc_ref}
-
-  ingress {{
-    from_port   = {port}
-    to_port     = {port}
-    protocol    = "tcp"
-    cidr_blocks = [{_hcl_string(props.get("ingress_cidr", "10.0.0.0/16"))}]
-  }}
-{ssh}
-  egress {{
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
-  }}
-
+{ingress_hcl}{egress_hcl}
   tags = {{ Name = "{tag_name}" }}
 }}'''
+        return body, outputs
+
+    if kind == "nacl":
+        vpc = _ref(nodes, edges, {"vpc"}, node["id"])
+        vpc_ref = _tf_ref(vpc) if vpc else "null"
+        subnets = _refs(nodes, edges, {"subnet"}, node["id"])
+        ingress_rules = list(props.get("ingress_rules") or [])
+        egress_rules = list(props.get("egress_rules") or [])
+
+        def _nacl_rule(rule: dict, direction: str, index: int) -> str:
+            rule_no = int(rule.get("rule_no") or (100 + index * 10))
+            protocol = rule.get("protocol") or "-1"
+            from_port = int(rule.get("from_port") or 0)
+            to_port = int(rule.get("to_port") or 0)
+            action = rule.get("action") or "allow"
+            cidr = rule.get("cidr") or "0.0.0.0/0"
+            return f'''
+resource "aws_network_acl_rule" "{key}_{direction}_{index}" {{
+  network_acl_id = aws_network_acl.{key}.id
+  rule_number    = {rule_no}
+  egress         = {"true" if direction == "egress" else "false"}
+  protocol       = {_hcl_string(protocol)}
+  rule_action    = {_hcl_string(action)}
+  cidr_block     = {_hcl_string(cidr)}
+  from_port      = {from_port}
+  to_port        = {to_port}
+}}'''
+
+        assoc = ""
+        for index, subnet in enumerate(subnets):
+            assoc += f'''
+resource "aws_network_acl_association" "{key}_assoc_{index}" {{
+  network_acl_id = aws_network_acl.{key}.id
+  subnet_id      = {_tf_ref(subnet)}
+}}'''
+        rules_hcl = "".join(_nacl_rule(rule, "ingress", i) for i, rule in enumerate(ingress_rules))
+        rules_hcl += "".join(_nacl_rule(rule, "egress", i) for i, rule in enumerate(egress_rules))
+        body = f'''resource "aws_network_acl" "{key}" {{
+  vpc_id = {vpc_ref}
+  tags   = {{ Name = "{tag_name}" }}
+}}
+{rules_hcl}{assoc}'''
         return body, outputs
 
     if kind == "ec2":

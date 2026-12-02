@@ -55,16 +55,6 @@ SERVICES = [
         "ports": {"in": ["vpc"]},
     },
     {
-        "type": "nat",
-        "label": "NAT Gateway",
-        "category": "network",
-        "icon": "⇢",
-        "tone": "#0ea5e9",
-        "description": "Outbound internet for private subnets.",
-        "defaults": {"name": "nat"},
-        "ports": {"in": ["subnet"]},
-    },
-    {
         "type": "vpc_peering",
         "label": "VPC Peering",
         "category": "network",
@@ -119,10 +109,47 @@ SERVICES = [
         "defaults": {
             "name": "app-sg",
             "description": "Application security group",
-            "ingress_port": 443,
-            "ingress_cidr": "0.0.0.0/0",
+            "ingress_rules": [
+                {"direction": "ingress", "protocol": "tcp", "from_port": 443, "to_port": 443, "cidr": "10.0.0.0/16", "description": "HTTPS"},
+            ],
+            "egress_rules": [
+                {"direction": "egress", "protocol": "-1", "from_port": 0, "to_port": 0, "cidr": "0.0.0.0/0", "description": "Allow all egress"},
+            ],
         },
         "ports": {"in": ["vpc"], "out": ["ec2", "asg", "rds", "efs", "alb", "eks", "ecs"]},
+    },
+    {
+        "type": "nacl",
+        "label": "Network ACL",
+        "category": "network",
+        "icon": "☰",
+        "tone": "#2dd4bf",
+        "description": "Stateless network ACL associated with a VPC and subnets.",
+        "defaults": {
+            "name": "app-nacl",
+            "ingress_rules": [
+                {"direction": "ingress", "protocol": "-1", "from_port": 0, "to_port": 0, "cidr": "10.0.0.0/16", "rule_no": 100, "action": "allow", "description": "VPC traffic"},
+            ],
+            "egress_rules": [
+                {"direction": "egress", "protocol": "-1", "from_port": 0, "to_port": 0, "cidr": "0.0.0.0/0", "rule_no": 100, "action": "allow", "description": "Allow egress"},
+            ],
+        },
+        "ports": {"in": ["vpc", "subnet"]},
+    },
+    {
+        "type": "nat",
+        "label": "NAT Gateway",
+        "category": "network",
+        "icon": "⇢",
+        "tone": "#0ea5e9",
+        "description": "Outbound internet for private subnets.",
+        "defaults": {
+            "name": "nat",
+            "connectivity_type": "public",
+            "eip_mode": "allocate",
+            "eip_allocation_id": "",
+        },
+        "ports": {"in": ["subnet", "vpc"]},
     },
     {
         "type": "ec2",
