@@ -512,18 +512,40 @@ body[data-page="jetpack"] main {
   text-transform: uppercase;
 }
 
+/* Dialog is outside .jp, so wizard colors are self-contained for light/dark. */
 .jp-wizard {
+  --wiz-bg: #ffffff;
+  --wiz-ink: #101828;
+  --wiz-muted: #425466;
+  --wiz-line: #d7e0ec;
+  --wiz-soft: #f3f7fb;
+  --wiz-input: #ffffff;
+  --wiz-accent: #ff9900;
+  --wiz-accent-ink: #1c1406;
+  --wiz-teal: #0f766e;
   width: min(720px, calc(100vw - 24px));
   max-height: calc(100vh - 40px);
-  border: 0;
+  border: 1px solid var(--wiz-line);
   border-radius: 22px;
   padding: 0;
-  background: var(--jp-panel);
-  color: inherit;
+  background: var(--wiz-bg);
+  color: var(--wiz-ink);
   box-shadow: 0 30px 80px rgba(7, 17, 31, 0.35);
+  overflow: hidden;
+}
+html[data-theme="dark"] .jp-wizard {
+  --wiz-bg: #121a2b;
+  --wiz-ink: #f5f8fc;
+  --wiz-muted: #c5d2e3;
+  --wiz-line: #31425c;
+  --wiz-soft: #1a2438;
+  --wiz-input: #0d1422;
+  --wiz-accent: #ff9900;
+  --wiz-accent-ink: #1c1406;
+  --wiz-teal: #5eead4;
 }
 .jp-wizard::backdrop {
-  background: rgba(7, 17, 31, 0.55);
+  background: rgba(7, 17, 31, 0.62);
   backdrop-filter: blur(4px);
 }
 .jp-wizard-head,
@@ -537,39 +559,60 @@ body[data-page="jetpack"] main {
   justify-content: space-between;
   gap: 12px;
   align-items: start;
-  border-bottom: 1px solid var(--jp-line);
+  border-bottom: 1px solid var(--wiz-line);
   background:
-    radial-gradient(circle at 10% 20%, rgba(255, 153, 0, 0.16), transparent 40%),
-    radial-gradient(circle at 90% 0%, rgba(20, 184, 166, 0.14), transparent 35%);
+    radial-gradient(circle at 10% 20%, rgba(255, 153, 0, 0.18), transparent 42%),
+    radial-gradient(circle at 90% 0%, rgba(20, 184, 166, 0.14), transparent 36%),
+    var(--wiz-soft);
+  color: var(--wiz-ink);
+}
+.jp-wizard-head h2,
+.jp-wizard-head .jp-kicker {
+  color: var(--wiz-ink);
+}
+.jp-wizard-head .lede,
+.jp-wizard-head p {
+  color: var(--wiz-muted);
+}
+.jp-wizard-head .jp-btn.ghost {
+  background: var(--wiz-bg);
+  color: var(--wiz-ink);
+  border: 1px solid var(--wiz-line);
 }
 .jp-mode-switch {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
   padding: 14px 22px 0;
+  background: var(--wiz-bg);
 }
 .jp-mode {
-  border: 1px solid var(--jp-line);
-  background: transparent;
+  border: 1px solid var(--wiz-line);
+  background: var(--wiz-soft);
   border-radius: 14px;
   padding: 12px 14px;
   font-weight: 700;
   cursor: pointer;
-  color: inherit;
+  color: var(--wiz-ink);
 }
 .jp-mode.active {
-  background: linear-gradient(135deg, rgba(255, 153, 0, 0.18), rgba(20, 184, 166, 0.16));
-  border-color: rgba(255, 153, 0, 0.45);
+  background: linear-gradient(135deg, rgba(255, 153, 0, 0.28), rgba(20, 184, 166, 0.22));
+  border-color: var(--wiz-accent);
+  color: var(--wiz-ink);
 }
 .jp-wizard-security {
   display: grid;
   gap: 8px;
-  background: rgba(20, 184, 166, 0.08);
-  border-bottom: 1px solid var(--jp-line);
+  background: rgba(20, 184, 166, 0.12);
+  border-bottom: 1px solid var(--wiz-line);
+  color: var(--wiz-ink);
+}
+.jp-wizard-security strong {
+  color: var(--wiz-ink);
 }
 .jp-wizard-security li {
   margin-left: 1.1rem;
-  color: var(--jp-muted);
+  color: var(--wiz-muted);
   font-size: 0.9rem;
 }
 .jp-wizard-steps {
@@ -577,58 +620,88 @@ body[data-page="jetpack"] main {
   gap: 8px;
   padding: 12px 22px 0;
   flex-wrap: wrap;
+  background: var(--wiz-bg);
 }
 .jp-step-pill {
   border-radius: 999px;
   padding: 6px 12px;
   font-size: 0.78rem;
   font-weight: 700;
-  border: 1px solid var(--jp-line);
-  color: var(--jp-muted);
+  border: 1px solid var(--wiz-line);
+  color: var(--wiz-muted);
+  background: var(--wiz-soft);
 }
 .jp-step-pill.active {
-  background: #0f172a;
-  color: #fff;
-  border-color: #0f172a;
+  background: var(--wiz-accent);
+  color: var(--wiz-accent-ink);
+  border-color: var(--wiz-accent);
 }
 .jp-step-pill.done {
-  border-color: rgba(20, 184, 166, 0.45);
-  color: #0f766e;
+  border-color: var(--wiz-teal);
+  color: var(--wiz-teal);
 }
 .jp-wizard-body {
   display: grid;
-  gap: 12px;
+  gap: 14px;
   max-height: 42vh;
   overflow: auto;
+  background: var(--wiz-bg);
+  color: var(--wiz-ink);
+}
+.jp-wizard-body .jp-empty,
+.jp-wizard-body p {
+  color: var(--wiz-muted);
 }
 .jp-wizard-body label {
   display: grid;
   gap: 6px;
-  font-size: 0.86rem;
-  color: var(--jp-muted);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--wiz-ink);
 }
 .jp-wizard-body input,
 .jp-wizard-body select {
-  border: 1px solid var(--jp-line);
+  border: 1px solid var(--wiz-line);
   border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--surface, #fff);
-  color: inherit;
+  padding: 11px 12px;
+  background: var(--wiz-input);
+  color: var(--wiz-ink);
+  font: inherit;
 }
-[data-theme="dark"] .jp-wizard-body input,
-[data-theme="dark"] .jp-wizard-body select {
-  background: #111827;
+.jp-wizard-body input:focus,
+.jp-wizard-body select:focus {
+  outline: 2px solid var(--wiz-accent);
+  outline-offset: 1px;
+}
+.jp-wizard-body option {
+  background: var(--wiz-input);
+  color: var(--wiz-ink);
 }
 .jp-wizard-foot {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  border-top: 1px solid var(--jp-line);
+  border-top: 1px solid var(--wiz-line);
+  background: var(--wiz-soft);
 }
 .jp-wizard-foot-right {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+}
+.jp-wizard .jp-btn {
+  background: var(--wiz-accent);
+  color: var(--wiz-accent-ink);
+  border: 1px solid var(--wiz-accent);
+  font-weight: 700;
+}
+.jp-wizard .jp-btn.ghost {
+  background: var(--wiz-bg);
+  color: var(--wiz-ink);
+  border: 1px solid var(--wiz-line);
+}
+.jp-wizard .jp-btn:disabled {
+  opacity: 0.45;
 }
 
 @media (max-width: 860px) {
